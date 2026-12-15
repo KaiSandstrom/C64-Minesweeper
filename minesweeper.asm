@@ -733,6 +733,7 @@ show_howto_screen:
 	sta FRAME_COLOR
 	jsr hide_sprites
 	jsr hide_screen
+	jsr backup_board_color
 	jsr fill_color_white
 	lda VIC_MEM_CTRL
 	and #$01
