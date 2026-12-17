@@ -4,13 +4,6 @@
 .segment "ONCE"
 .segment "CODE"
 
-
-
-; Jump to the location of initial program execution
-	jmp start
-
-
-
 ;*******************************************************************************
 ;*  Constants                                                                  *
 ;*******************************************************************************
@@ -249,1252 +242,6 @@ cells_array = after_graphics
 ;	implementation only requires one pointer and can grow to whatever
 ;	arbitrary size is necessary without creeping through memory.
 stack_queue = (after_graphics+MAX_CELLS)
-
-
-
-;*******************************************************************************
-;*  Common Subroutines                                                         *
-;*******************************************************************************
-
-; These subroutines are used throughout the code for various purposes, so they
-;	are defined before the main game code for the sake of readability.
-
-
-; ******** Pointer manipulation routines ********
-; These are used to move pointers into the various structures used in the
-; 	representation of the board, both in terms of state and graphics.
-
-
-; ------------------------------------------------
-; These four routines adjust the position of a pointer into the cell state 
-;	array. Each cell is represented by one byte as explained above.
-cells_ptr_right:
-	inc cells_ptr
-	bne @end
-	inc cells_ptr+1
-@end:
-	rts
-	
-cells_ptr_left:
-	lda cells_ptr
-	bne @dec_l
-	dec cells_ptr+1
-@dec_l:
-	dec cells_ptr
-	rts
-	
-cells_ptr_up:
-	lda cells_ptr
-	sec
-	sbc cols
-	sta cells_ptr
-	lda cells_ptr+1
-	sbc #0
-	sta cells_ptr+1
-	rts
-	
-cells_ptr_down:
-	lda cells_ptr
-	clc
-	adc cols
-	sta cells_ptr
-	lda cells_ptr+1
-	adc #0
-	sta cells_ptr+1
-	rts
-	
-	
-; ------------------------------------------------
-; Graphics pointer manipulation routines: Adjust the position of a pointer
-;	into text screen memory by cell line and column. These are only used
-;	when populating the game board screen with graphics characters.
-g_dest_ptr_right:
-	inc g_dest_ptr
-	bne @end
-	inc g_dest_ptr+1
-@end:
-	rts
-	
-g_dest_ptr_left:
-	lda g_dest_ptr
-	bne @dec_l
-	dec g_dest_ptr+1
-@dec_l:
-	dec g_dest_ptr
-	rts
-	
-g_dest_ptr_down:
-	lda g_dest_ptr
-	clc
-	adc #(MAX_COLS*2)
-	sta g_dest_ptr
-	lda g_dest_ptr+1
-	adc #0
-	sta g_dest_ptr+1
-	rts
-	
-g_dest_ptr_up:
-	lda g_dest_ptr
-	sec
-	sbc #(MAX_COLS*2)
-	sta g_dest_ptr
-	lda g_dest_ptr+1
-	sbc #0
-	sta g_dest_ptr+1
-	rts
-	
-g_dest_ptr_newline:
-	lda cols
-	cmp #20
-	beq g_dest_ptr_down
-	jsr g_dest_ptr_down
-	jsr g_dest_ptr_down
-	lda g_dest_ptr
-	sec
-	sbc cols
-	bcs @skip0
-	dec g_dest_ptr+1
-@skip0:
-	sec
-	sbc cols
-	sta g_dest_ptr
-	bcs @skip2
-	dec g_dest_ptr+1
-@skip2:
-	rts
-	
-	
-; ------------------------------------------------
-; Simply increment the graphics source pointer. Like the earlier set of
-;	routines, this is only used when drawing cells on the board screen, and
-;	and due to the way the set of character screen codes for each cell is
-;	stored, no other manipulation is needed.
-g_src_ptr_advance:
-	inc g_src_ptr
-	bne @end
-	inc g_src_ptr+1
-@end:
-	rts
-	
-	
-; ------------------------------------------------
-; Color pointer manipulation routines: Adjust a pointer into color memory for
-;	text mode. Used when drawing cells on the board.
-color_ptr_right:
-	inc color_ptr
-	bne @end
-	inc color_ptr+1
-@end:
-	rts
-	
-color_ptr_left:
-	lda color_ptr
-	bne @dec_l
-	dec color_ptr+1
-@dec_l:
-	dec color_ptr
-	rts
-	
-color_ptr_down:
-	lda color_ptr
-	clc
-	adc #(MAX_COLS*2)
-	sta color_ptr
-	lda color_ptr+1
-	adc #0
-	sta color_ptr+1
-	rts
-	
-color_ptr_up:
-	lda color_ptr
-	sec
-	sbc #(MAX_COLS*2)
-	sta color_ptr
-	lda color_ptr+1
-	sbc #0
-	sta color_ptr+1
-	rts
-	
-color_ptr_newline:
-	lda cols
-	cmp #20
-	beq color_ptr_down
-	jsr color_ptr_down
-	jsr color_ptr_down
-	lda color_ptr
-	sec
-	sbc cols
-	bcs @skip0
-	dec color_ptr+1
-@skip0:
-	sec
-	sbc cols
-	sta color_ptr
-	bcs @skip2
-	dec color_ptr+1
-@skip2:
-	rts
-	
-	
-; ------------------------------------------------
-; Cursor adjustment routines: These not only adjust the cursor index variables,
-;	but also adjust the location of the cursor sprites accordingly.
-cursor_left:
-	lda cursor_x
-	beq @return
-	dec cursor_x
-	lda OUTER_SPRITE_X
-	sec
-	sbc #16
-	sta OUTER_SPRITE_X
-	lda INNER_SPRITE_X
-	sec
-	sbc #16
-	sta INNER_SPRITE_X
-	bcs @return
-	lda #$00
-	sta SPRITES_X_MSB
-@return:
-	rts
-	
-cursor_right:
-	inc cursor_x
-	lda cursor_x
-	dec cursor_x
-	cmp cols
-	beq @return
-	inc cursor_x
-	lda OUTER_SPRITE_X
-	clc
-	adc #16
-	sta OUTER_SPRITE_X
-	lda INNER_SPRITE_X
-	clc
-	adc #16
-	sta INNER_SPRITE_X
-	bcc @return
-	lda #$03
-	sta SPRITES_X_MSB
-@return:
-	rts
-	
-cursor_up:
-	lda cursor_y
-	beq @return
-	dec cursor_y
-	lda OUTER_SPRITE_Y
-	sec
-	sbc #16
-	sta OUTER_SPRITE_Y
-	lda INNER_SPRITE_Y
-	sec
-	sbc #16
-	sta INNER_SPRITE_Y
-@return:
-	rts
-	
-cursor_down:
-	inc cursor_y
-	lda cursor_y
-	dec cursor_y
-	cmp rows
-	beq @return
-	inc cursor_y
-	lda OUTER_SPRITE_Y
-	clc
-	adc #16
-	sta OUTER_SPRITE_Y
-	lda INNER_SPRITE_Y
-	clc
-	adc #16
-	sta INNER_SPRITE_Y
-@return:
-	rts
-
-
-; ------------------------------------------------
-; Stack-queue routines: Add or fetch the cells pointer, current line, and
-;	current column values from the stack-queue and update the stack-queue
-;	pointer accordingly
-stack_queue_put:
-	ldy #0
-	lda cells_ptr
-	sta (stack_queue_ptr), y
-	iny
-	lda cells_ptr+1
-	sta (stack_queue_ptr), y
-	iny
-	lda current_line
-	sta (stack_queue_ptr), y
-	iny
-	lda current_col
-	sta (stack_queue_ptr), y
-	lda stack_queue_ptr
-	clc
-	adc #4
-	sta stack_queue_ptr
-	lda stack_queue_ptr+1
-	adc #0
-	sta stack_queue_ptr+1
-	rts
-	
-stack_queue_get:
-	lda stack_queue_ptr
-	sec
-	sbc #4
-	sta stack_queue_ptr
-	lda stack_queue_ptr+1
-	sbc #0
-	sta stack_queue_ptr+1
-	ldy #0
-	lda (stack_queue_ptr), y
-	sta cells_ptr
-	iny
-	lda (stack_queue_ptr), y
-	sta cells_ptr+1
-	iny
-	lda (stack_queue_ptr), y
-	sta current_line
-	iny
-	lda (stack_queue_ptr), y
-	sta current_col
-	rts
-	
-	
-; ------------------------------------------------
-; ********** Abstract Looping Routines ***********
-
-; With the cells array pointer and x/y position variables set prior to the call,
-;	this subroutine performs an abstract task on each of the cells adjacent
-;	to the original. The address of the abstract task's subroutine is loaded
-;	into the subroutine pointer before this routine is called.
-
-; The cells array pointer is returned to the center after each cell in a row is
-;	processed. This is inefficient, but was done in order to handle
-;	potential collisions with the edge of the board. This routine may
-;	evetually be rewritten with a less clunky solution.
-for_all_surrounding:
-	lda #0
-	sta line_of_three
-@check_top_row:
-	lda current_line
-	bne @do_first_row
-	inc line_of_three
-	jmp @process_row
-@do_first_row:
-	jsr cells_ptr_up
-	dec current_line
-@process_row:
-@left_col:
-	lda current_col
-	beq @middle_col
-	jsr cells_ptr_left
-	dec current_col
-	jsr do_task
-	inc current_col
-	jsr cells_ptr_right
-@middle_col:
-	lda line_of_three
-	cmp #1
-	beq @right_col
-	jsr do_task
-@right_col:
-	inc current_col
-	lda current_col
-	dec current_col
-	cmp cols
-	beq @next_line
-	jsr cells_ptr_right
-	inc current_col
-	jsr do_task
-	dec current_col
-	jsr cells_ptr_left
-@next_line:
-	lda line_of_three
-	cmp #2
-	bne @not_last_row
-	jsr cells_ptr_up
-	dec current_line
-	rts
-@not_last_row:
-	lda line_of_three
-	cmp #1
-	bne @to_next
-	inc current_line
-	lda current_line
-	dec current_line
-	cmp rows
-	beq @end
-@to_next:
-	inc line_of_three
-	inc current_line
-	jsr cells_ptr_down
-	jmp @process_row
-@end:
-	rts
-	
-	
-; Simply jumps to the subroutine stored in the subroutine pointer. The rts
-;	instruction at the end of the stored subroutine will return execution to
-;	the point in for_all_surrounding from which do_task was called.
-do_task:
-	jmp (subroutine_ptr)
-	
-
-; *********** Other Common Subroutines ***********
-
-; Returns a pseudorandom byte in the accumulator. 
-get_random_byte:
-	lda rand_seed+1
-	lsr a
-	lda rand_seed
-	ror a
-	eor rand_seed+1
-	sta rand_seed+1
-	ror a
-	eor rand_seed
-	sta rand_seed
-	eor rand_seed+1
-	rts
-
-
-; This routine is tacked onto the beginning of the existing interupt service
-;	routine, which fires 60 times per second. Its purpose is to update the 
-;	counter on the right side of the status bar that keeps track of how many 
-;	seconds have elapsed since the start of the current game. interrupts_clock 
-;	is initialized to 60, and each time the interrupt fires, if a game is in 
-;	progress and the board is being shown, the counter is decremented. When it 
-;	hits zero, 60 is loaded back into interrupts_clock, then the status bar 
-;	counter is updated. When it reaches 1000 and can no longer fit in three 
-;	digits, the counter shows three dashes, indicating an out-of-range value.
-interrupt_service_extension:
-	lda game_over
-	cmp #1
-	bne @to_prev_irq
-	lda showing_text
-	bne @to_prev_irq
-	dec interrupts_clock
-	bne @to_prev_irq
-	lda #60
-	sta interrupts_clock
-	lda seconds_clock
-	cmp #$2D
-	beq @to_prev_irq
-	lda seconds_clock
-	cmp #$39
-	bne @update_seconds_clock
-	lda seconds_clock+1
-	cmp #$39
-	bne @update_seconds_clock
-	lda seconds_clock+2
-	cmp #$39
-	bne @update_seconds_clock
-	lda #$2D
-	sta seconds_clock
-	sta seconds_clock+1
-	sta seconds_clock+2
-	jmp @flush_to_screen
-@update_seconds_clock:
-	inc seconds_clock+2
-	lda #$3A
-	cmp seconds_clock+2
-	bne @flush_to_screen
-	lda #$30
-	sta seconds_clock+2
-	inc seconds_clock+1
-	lda #$3A
-	cmp seconds_clock+1
-	bne @flush_to_screen
-	lda #$30
-	sta seconds_clock+1
-	inc seconds_clock
-@flush_to_screen:
-	ldy #0
-	lda seconds_clock
-	sta (seconds_clock_ptr),y
-	iny
-	lda seconds_clock+1
-	sta (seconds_clock_ptr),y
-	iny
-	lda seconds_clock+2
-	sta (seconds_clock_ptr),y
-@to_prev_irq:
-	jmp STOCK_ISR
-	
-
-; These two routines show and hide the two sprites that make up the cursor,
-;	respectively.
-show_sprites:
-	lda SHOW_SPRITES_REG
-	ora #$03
-	sta SHOW_SPRITES_REG
-	rts
-
-hide_sprites:
-	lda SHOW_SPRITES_REG
-	and #$FC
-	sta SHOW_SPRITES_REG
-	rts
-	
-; These two routines show and hide the five sprites that are used to draw the
-;	left border when the maximum number of columns are used.
-show_left_border:
-	lda cols
-	cmp #MAX_COLS
-	bne @end
-	lda SHOW_SPRITES_REG
-	ora #$7C
-	sta SHOW_SPRITES_REG
-@end:
-	rts
-	
-hide_left_border:
-	lda SHOW_SPRITES_REG
-	and #$83
-	sta SHOW_SPRITES_REG
-	rts
-
-; These two routines show and hide the screen. Used when updating the color RAM
-;	when screens are switched, in order to avoid briefly showing incorrect
-;	colors.
-show_screen:
-	lda VIC_SCREEN_CTRL
-	ora #$10
-	sta VIC_SCREEN_CTRL
-	rts
-	
-hide_screen:
-	lda VIC_SCREEN_CTRL
-	and #$EF
-	sta VIC_SCREEN_CTRL
-	rts
-	
-	
-; Simply wait for any key to be pressed. Code of key pressed is in accumulator.
-await_input:
-	jsr GETIN
-	beq await_input
-	rts
-	
-	
-; When a board smaller than 12x20 is used, the remaining screen space is filled
-;	with full-block characters that seamlessly blend with the screen border.
-;	When the border changes color (green for win, red for loss, dark gray For
-;	in progress or not started), this routine sets color RAM for these border
-;	characters to the appropriate color.
-draw_border:
-	lda scratch
-	pha
-	lda #<COLOR
-	sta color_ptr
-	lda #>COLOR
-	sta color_ptr+1
-	lda #MAX_ROWS
-	sec
-	sbc rows
-	sta scratch
-	lda #MAX_ROWS
-	clc
-	adc rows
-	sta scratch+1
-	inc scratch+1
-	lda #MAX_COLS
-	sec
-	sbc cols
-	sta scratch+2
-	lda #MAX_COLS
-	clc
-	adc cols
-	sta scratch+3
-	ldx #0
-	ldy #0
-@row_loop:
-	cpx scratch
-	bcc @full_row
-	cpx scratch+1
-	bcs @full_row
-@col_loop:
-	cpy scratch+2
-	bcc @store_partial
-	cpy scratch+3
-	bcc @advance
-@store_partial:
-	pla
-	sta (color_ptr),y
-	pha
-@advance:
-	iny
-	cpy #(MAX_COLS*2)
-	bne @col_loop
-	jmp @next_row
-@full_row:
-	pla
-@loop:
-	sta (color_ptr),y
-	iny
-	cpy #(MAX_COLS*2)
-	bne @loop
-	pha
-@next_row:
-	ldy #0
-	jsr color_ptr_down
-	inx
-	cpx #(MAX_ROWS*2+1)
-	bne @row_loop
-	pla
-	rts
-
-
-; Sets up color RAM and VIC to display the splash screen and waits for input.
-show_intro_screen:
-	lda #1
-	sta showing_text
-	jsr fill_color_white
-	lda #MID_GRAY
-	sta COLOR+4
-	sta COLOR+5
-	sta COLOR+34
-	sta COLOR+35
-	sta COLOR+44
-	sta COLOR+45
-	sta COLOR+74
-	sta COLOR+75
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$30
-	sta VIC_MEM_CTRL
-	jsr show_screen
-	jsr await_input
-	jsr hide_screen
-	rts
-	
-	
-; Used when showing the intro/splash screen with the I key. Does additional
-;	graphics processing unnecessary when showing this screen for the
-;	first time, including showing the board again when dismissed.
-show_intro_again:
-	lda FRAME_COLOR
-	sta current_color
-	lda #BLACK
-	sta FRAME_COLOR
-	jsr hide_left_border
-	jsr hide_sprites
-	jsr hide_screen
-	jsr backup_board_color
-	jsr show_intro_screen
-	lda game_over
-	beq @keep_sprites_hidden
-	jsr show_sprites
-@keep_sprites_hidden:
-	jsr show_left_border
-	lda current_color
-	sta FRAME_COLOR
-	jsr show_board
-	rts
-	
-	
-; Shows the three screens of the "how to play" text, one after the other in
-;	order, waiting for user input in between.
-show_howto_screen:
-	lda #1
-	sta showing_text
-	lda FRAME_COLOR
-	sta current_color
-	lda #BLACK
-	sta FRAME_COLOR
-	jsr hide_left_border
-	jsr hide_sprites
-	jsr hide_screen
-	jsr backup_board_color
-	jsr fill_color_white
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$50
-	sta VIC_MEM_CTRL
-	jsr show_screen
-	jsr await_input
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$60
-	sta VIC_MEM_CTRL
-	jsr await_input
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$70
-	sta VIC_MEM_CTRL
-	jsr await_input
-	jsr hide_screen
-	lda game_over
-	beq @keep_sprites_hidden
-	jsr show_sprites
-	jsr show_left_border
-@keep_sprites_hidden:
-	jsr show_left_border
-	lda current_color
-	sta FRAME_COLOR ; Fall through to show_board
-	
-	
-; Switches the VIC to show the game board, retrieving the board's color info
-;	from the backup page and placing it in color RAM.
-show_board:
-	lda #<BOARD_COLOR_BCKUP
-	sta g_src_ptr
-	lda #>BOARD_COLOR_BCKUP
-	sta g_src_ptr+1
-	lda #<COLOR
-	sta g_dest_ptr
-	lda #>COLOR
-	sta g_dest_ptr+1
-	jsr copy_screen_ram
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$20
-	sta VIC_MEM_CTRL
-	lda #0
-	sta showing_text
-	jsr show_screen
-	rts
-
-
-; Shows the board selection screen. If the screen is being shown for the first
-;	time, the color RAM for the line describing the "cancel" action is filled
-;	with black, since board selection cannot be canceled before an initial board
-;	is chosen. prng_seeded is used to determine when the screen is being shown
-;	for the first time, as since the low byte of the seed is populated when
-;	submitting the inital board, the seed is only completely empty once.
-show_new_board_screen:
-	lda #1
-	sta showing_text
-	jsr fill_color_white
-	lda prng_seeded
-	bne @dont_hide_cancel
-	lda #<NEW_BOARD_CANCEL
-	sta color_ptr
-	lda #>NEW_BOARD_CANCEL
-	sta color_ptr+1
-	ldy #39
-	lda #BLACK
-@loop:
-	sta (color_ptr),y
-	dey
-	bpl @loop
-@dont_hide_cancel:
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$40
-	sta VIC_MEM_CTRL
-	jsr show_screen
-	jsr handle_select_board
-	jsr hide_screen
-	rts
-	
-	
-; Like show_intro_again, this routine performs extra steps that aren't needed
-;	when the screen is shown on startup. This includes popping the return
-;	address from the stack if a new board is chosen, as execution must be
-;	redirected to board initialization instead of the inner game loop.
-show_new_board_again:
-	lda FRAME_COLOR
-	sta current_color
-	lda #BLACK
-	sta FRAME_COLOR
-	jsr hide_left_border
-	jsr hide_sprites
-	jsr hide_screen
-	jsr backup_board_color
-	jsr show_new_board_screen
-	lda scratch+1
-	beq @not_new_board
-	pla
-	pla
-	jmp new_board
-@not_new_board:
-	lda game_over
-	beq @keep_sprites_hidden
-	jsr show_sprites
-@keep_sprites_hidden:
-	jsr show_left_border
-	lda current_color
-	lda current_color
-	sta FRAME_COLOR
-	jsr show_board
-	rts
-
-	
-; Called by show_new_board_screen to handle user input and checking of board
-;	constraints. Stores 1 in scratch+1 if a new board is selected, and stores
-;	0 if the operation is canceled. If called from a game in progress,
-;	show_new_board_again uses this stored value to determine whether to reset
-;	the board.
-handle_select_board:
-	lda current_color
-	pha 
-	lda rows
-	sta scratch
-	lda cols
-	sta scratch+1
-	lda mines
-	sta scratch+2
-	jsr set_max_mines
-await_loop:
-	jsr await_input
-@check_f1:
-	cmp #$85
-	bne @check_f2
-	beq try_inc_rows
-@check_f2:
-	cmp #$89
-	bne @check_f3
-	beq try_dec_rows
-@check_f3:
-	cmp #$86
-	bne @check_f4
-	beq try_inc_cols
-@check_f4:
-	cmp #$8A
-	bne @check_f5
-	beq try_dec_cols
-@check_f5:
-	cmp #$87
-	bne @check_f6
-	beq try_inc_mines
-@check_f6:
-	cmp #$8B
-	bne @check_return
-	beq try_dec_mines
-@check_return:
-	cmp #$0D
-	bne @check_del
-	jmp submit_board
-@check_del:
-	cmp #$14
-	bne await_loop
-	lda prng_seeded
-	beq await_loop
-	jmp cancel_new_board
-	
-	
-; If the row counter is already at its maximum, go back to await_loop.
-;	Else, increment the temporary row counter, flush it to screen, and 
-;	recalculate the mine count constraint.
-try_inc_rows:
-	lda scratch
-	cmp #12
-	beq await_loop
-	inc scratch
-	jsr set_row_setting
-	jsr set_max_mines
-	jmp await_loop
-	
-	
-; If the row counter is already at its minimum, go back to await_loop.
-;	Else, decrement the temporary row counter, flush it to screen, and
-;	recalculate the mine count constraint. Finally, jump to routine that checks
-;	if the current mine counter exceeds the new constraint.
-try_dec_rows:
-	lda scratch
-	cmp #3
-	beq await_loop
-	dec scratch
-	jsr set_row_setting
-	jsr set_max_mines
-	jmp check_max_mines
-	
-	
-; If the column counter is already at its maximum, go back to await_loop.
-;	Else, increment the temporary column counter, flush it to screen, and 
-;	recalculate the mine count constraint.
-try_inc_cols:
-	lda scratch+1
-	cmp #20
-	beq await_loop
-	inc scratch+1
-	jsr set_col_setting
-	jsr set_max_mines
-	jmp await_loop
-	
-	
-; If the column counter is already at its minimum, go back to await_loop.
-;	Else, decrement the temporary column counter, flush it to screen, and
-;	recalculate the mine count constraint. Finally, jump to routine that checks
-;	if the current mine counter exceeds the new constraint.
-try_dec_cols:
-	lda scratch+1
-	cmp #4
-	beq await_loop
-	dec scratch+1
-	jsr set_col_setting
-	jsr set_max_mines
-	jmp check_max_mines
-	
-	
-; If the mine counter is already at its maximum, go back to await_loop.
-;	Else, increment the temporary mine counter and flush it to the screen.
-try_inc_mines:
-	lda scratch+2
-	cmp scratch+3
-	bne @no_jump 
-	jmp await_loop
-@no_jump:
-	inc scratch+2
-	jsr set_mines_setting
-	jmp await_loop
-	
-	
-; If the mine counter is already at its minimum, go back to await_loop.
-;	Else, decrement the temporary mine counter and flush it to the screen.
-try_dec_mines:
-	lda scratch+2
-	cmp #1
-	bne @no_jump 
-	jmp await_loop
-@no_jump:
-	dec scratch+2
-	jsr set_mines_setting
-	jmp await_loop
-	
-	
-; Checks if the current mine counter exceeds the max mines constraint, and if
-;	so, sets the current mine counter to the maximum.
-check_max_mines:
-	lda scratch+2
-	cmp scratch+3
-	beq @not_greater
-	bcc @not_greater
-	lda scratch+3
-	sta scratch+2
-	jsr set_mines_setting
-@not_greater:
-	jmp await_loop
-	
-	
-; Sets the maximum mine count constraint to (rows*cols)-9, based on the current
-;	row and column counters
-set_max_mines:
-	lda #0
-	ldx scratch
-	clc
-@max_mines_loop:
-	adc scratch+1
-	dex
-	bne @max_mines_loop
-	sec
-	sbc #9
-	sta scratch+3
-	rts
-
-
-; Sets the real row, column, and mine count variables to the values stored in
-;	the temporary scratch variables, pops the border color from the stack and
-;	discards it, then stores #1 in scratch+1 to indicate that a new board was
-;	chosen before returning to show_new_board_screen.
-submit_board:
-	lda scratch
-	sta rows
-	lda scratch+1
-	sta cols
-	lda scratch+2
-	sta mines
-	pla
-	lda #1
-	sta scratch+1
-	rts
-	
-	
-; Restores the previously-selected board values to the screen so they will be
-;	ready for the next time the new board screen is shown, then pops the border
-;	color from the stack and restores it to scratch (current_color). Finally,
-;	stores #0 in scratch+1 to indicate that the new board operation was
-;	canceled before returning to show_new_board_screen.
-cancel_new_board:
-	lda rows
-	sta scratch
-	lda cols
-	sta scratch+1
-	lda mines
-	sta scratch+2
-	jsr set_row_setting
-	jsr set_col_setting
-	jsr set_mines_setting
-	pla
-	sta current_color
-	lda #0
-	sta scratch+1
-	rts
-	
-	
-; Flushes the temporary row counter value to screen.
-set_row_setting:
-	lda scratch
-	ldx #0
-@calc_10s:
-	cmp #10
-	bcc @store
-	inx
-	sec
-	sbc #10
-	bcs @calc_10s
-@store:
-	ora #$30
-	sta ROWS_SETTING+1
-	txa
-	ora #$30
-	sta ROWS_SETTING
-	rts
-	
-	
-; Flushes the temporary column counter value to screen.
-set_col_setting:
-	lda scratch+1
-	ldx #0
-@calc_10s:
-	cmp #10
-	bcc @store
-	inx
-	sec
-	sbc #10
-	bcs @calc_10s
-@store:
-	ora #$30
-	sta COLS_SETTING+1
-	txa
-	ora #$30
-	sta COLS_SETTING
-	rts
-
-
-; Flushes the temporary mine counter value to screen.
-set_mines_setting:
-	lda scratch+2
-	ldx #0
-	ldy #0
-@calc_100s:
-	cmp #100
-	bcc @calc_10s
-	iny
-	sec
-	sbc #100
-	bcs @calc_100s
-@calc_10s:
-	cmp #10
-	bcc @store
-	inx
-	sec
-	sbc #10
-	bcs @calc_10s
-@store:
-	ora #$30
-	sta MINES_SETTING+2
-	txa
-	ora #$30
-	sta MINES_SETTING+1
-	tya
-	ora #$30
-	sta MINES_SETTING
-	rts
-	
-
-; Copies 1K of memory from the location in g_src_ptr to the location in
-;	g_dest_ptr, performing the task at the address stored in subroutine_ptr
-;	for each byte.
-copy_screen_inner:
-	ldx #0
-	ldy #0
-@loop:
-	lda (g_src_ptr), y
-	jsr do_task
-	sta (g_dest_ptr), y
-	iny
-	bne @loop
-	inc g_src_ptr+1
-	inc g_dest_ptr+1
-	inx
-	cpx #4
-	bne @loop
-	rts
-	
-
-; Converts a PETSCII code to a screen RAM code
-convert_screen_code:
-	cmp #$40
-	bcc @no_change
-	cmp #$60
-	bcs @no_change
-	clc
-	adc #$C0
-@no_change:
-	rts
-	
-	
-; Nothing. The purpose of this subroutine is as an empty value in the
-;	subroutine pointer as an alternative to convert_screen_code when not
-;	copying text.
-no_op:
-	rts
-	
-	
-; Simply copies the bytes using copy_screen_inner (no_op in subroutine_ptr)
-copy_screen_ram:
-	lda #<no_op
-	sta subroutine_ptr
-	lda #>no_op
-	sta subroutine_ptr+1
-	jmp copy_screen_inner
-	
-	
-; Loads convert_screen_code into subroutine_ptr and calls copy_screen_inner.
-;	This is used to copy a text screen into memory. The text is stored as
-;	ASCII/PETSCII for the sake of convenience, so the values must be
-;	converted to screen codes.
-copy_text_screen:
-	lda #<convert_screen_code
-	sta subroutine_ptr
-	lda #>convert_screen_code
-	sta subroutine_ptr+1
-	jmp copy_screen_inner
-	
-
-; Fills color memory with white
-fill_color_white:
-	lda #<COLOR
-	sta g_dest_ptr
-	lda #>COLOR
-	sta g_dest_ptr+1
-	ldx #0
-	ldy #0
-@loop:
-	lda #WHITE
-	sta (g_dest_ptr), y
-	iny
-	bne @loop
-	inc g_dest_ptr+1
-	inx
-	cpx #4
-	bne @loop
-	rts
-	
-
-; Copyies color RAM into the 1K section used to store a backup of the board
-;	colors. The inverse is performed in show_board.
-backup_board_color:
-	lda #<COLOR
-	sta g_src_ptr
-	lda #>COLOR
-	sta g_src_ptr+1
-	lda #<BOARD_COLOR_BCKUP
-	sta g_dest_ptr
-	lda #>BOARD_COLOR_BCKUP
-	sta g_dest_ptr+1
-	jsr copy_screen_ram
-	rts
-	
-	
-; Initializes the left counter in the status bar to the number of mines on the
-;	board. This execution path is used when starting a new game, bypassing the
-;	count of currently-placed flags that normally occurs.
-init_flags_count:
-	lda mines
-	jmp set_mine_counter
-	
-	
-; Counts the number of flags on the board, then subtracts this value from the
-;	number of mines with the result in the accumulator. If there are more flags
-;	than mines and the result of the subtraction is negative, the accumulator
-;	is negated and #$FF is stored in scratch+1 to tell set_mine_counter that a
-;	negative sign should be displayed.
-set_flags_count:
-	lda #<cells_array
-	sta cells_ptr
-	lda #>cells_array
-	sta cells_ptr+1
-	ldy #0
-	ldx #0
-@loop:
-	cpy total_cells
-	beq @end
-	lda (cells_ptr), y
-	and #$20
-	beq @next
-	inx
-@next:
-	iny
-	jmp @loop
-@end:
-	stx scratch+1
-	lda mines
-	sec
-	sbc scratch+1
-	bcs @not_negative
-	ldx #$FF
-	stx scratch+1
-	eor #$FF
-	adc #1
-	jmp set_mine_counter
-@not_negative:
-	ldx #0
-	stx scratch+1
-	
-	
-; Sets the left counter in the status bar to the value in the accumulator.
-;	#$FF in scratch+1 indicates that a negative sign should be displayed. If
-;	the accumulator value is greater than 99, three dashes are displayed since
-;	the value does not fit in two digits.
-set_mine_counter:	
-	ldy scratch+1
-	beq @not_out_of_bounds
-	cmp #100
-	bcs @all_dashes
-@not_out_of_bounds:
-	ldx #0
-@calc_100s:
-	cmp #100
-	bcc @store_100s
-	sbc #100
-	inx
-	bne @calc_100s
-@store_100s:
-	ldy scratch+1
-	bpl @store
-	ldx #$2D
-@store:
-	stx scratch
-	ldx #0
-@calc_10s:
-	cmp #10
-	bcc @store_10s
-	sbc #10
-	inx
-	bne @calc_10s
-@store_10s:
-	stx scratch+1
-	ora #$30
-	sta mines_left+2
-	lda scratch
-	cmp #$2D
-	beq @negative
-	ora #$30
-@negative:
-	sta mines_left
-	lda scratch+1
-	ora #$30
-	sta mines_left+1
-	jmp @update_screen
-@all_dashes:
-	lda #$2D
-	sta mines_left
-	sta mines_left+1
-	sta mines_left+2
-@update_screen:
-	ldy #0
-	lda mines_left
-	sta (mines_left_ptr),y
-	iny
-	lda mines_left+1
-	sta (mines_left_ptr),y
-	iny
-	lda mines_left+2
-	sta (mines_left_ptr),y
-	rts
 
 
 	
@@ -3011,6 +1758,1252 @@ identify_cell:
 	rts
 	
 	
+
+;*******************************************************************************
+;*  Common Subroutines                                                         *
+;*******************************************************************************
+
+; These subroutines are used throughout the code for various purposes, so they
+;	are defined before the main game code for the sake of readability.
+
+
+; ******** Pointer manipulation routines ********
+; These are used to move pointers into the various structures used in the
+; 	representation of the board, both in terms of state and graphics.
+
+
+; ------------------------------------------------
+; These four routines adjust the position of a pointer into the cell state 
+;	array. Each cell is represented by one byte as explained above.
+cells_ptr_right:
+	inc cells_ptr
+	bne @end
+	inc cells_ptr+1
+@end:
+	rts
+	
+cells_ptr_left:
+	lda cells_ptr
+	bne @dec_l
+	dec cells_ptr+1
+@dec_l:
+	dec cells_ptr
+	rts
+	
+cells_ptr_up:
+	lda cells_ptr
+	sec
+	sbc cols
+	sta cells_ptr
+	lda cells_ptr+1
+	sbc #0
+	sta cells_ptr+1
+	rts
+	
+cells_ptr_down:
+	lda cells_ptr
+	clc
+	adc cols
+	sta cells_ptr
+	lda cells_ptr+1
+	adc #0
+	sta cells_ptr+1
+	rts
+	
+	
+; ------------------------------------------------
+; Graphics pointer manipulation routines: Adjust the position of a pointer
+;	into text screen memory by cell line and column. These are only used
+;	when populating the game board screen with graphics characters.
+g_dest_ptr_right:
+	inc g_dest_ptr
+	bne @end
+	inc g_dest_ptr+1
+@end:
+	rts
+	
+g_dest_ptr_left:
+	lda g_dest_ptr
+	bne @dec_l
+	dec g_dest_ptr+1
+@dec_l:
+	dec g_dest_ptr
+	rts
+	
+g_dest_ptr_down:
+	lda g_dest_ptr
+	clc
+	adc #(MAX_COLS*2)
+	sta g_dest_ptr
+	lda g_dest_ptr+1
+	adc #0
+	sta g_dest_ptr+1
+	rts
+	
+g_dest_ptr_up:
+	lda g_dest_ptr
+	sec
+	sbc #(MAX_COLS*2)
+	sta g_dest_ptr
+	lda g_dest_ptr+1
+	sbc #0
+	sta g_dest_ptr+1
+	rts
+	
+g_dest_ptr_newline:
+	lda cols
+	cmp #20
+	beq g_dest_ptr_down
+	jsr g_dest_ptr_down
+	jsr g_dest_ptr_down
+	lda g_dest_ptr
+	sec
+	sbc cols
+	bcs @skip0
+	dec g_dest_ptr+1
+@skip0:
+	sec
+	sbc cols
+	sta g_dest_ptr
+	bcs @skip2
+	dec g_dest_ptr+1
+@skip2:
+	rts
+	
+	
+; ------------------------------------------------
+; Simply increment the graphics source pointer. Like the earlier set of
+;	routines, this is only used when drawing cells on the board screen, and
+;	and due to the way the set of character screen codes for each cell is
+;	stored, no other manipulation is needed.
+g_src_ptr_advance:
+	inc g_src_ptr
+	bne @end
+	inc g_src_ptr+1
+@end:
+	rts
+	
+	
+; ------------------------------------------------
+; Color pointer manipulation routines: Adjust a pointer into color memory for
+;	text mode. Used when drawing cells on the board.
+color_ptr_right:
+	inc color_ptr
+	bne @end
+	inc color_ptr+1
+@end:
+	rts
+	
+color_ptr_left:
+	lda color_ptr
+	bne @dec_l
+	dec color_ptr+1
+@dec_l:
+	dec color_ptr
+	rts
+	
+color_ptr_down:
+	lda color_ptr
+	clc
+	adc #(MAX_COLS*2)
+	sta color_ptr
+	lda color_ptr+1
+	adc #0
+	sta color_ptr+1
+	rts
+	
+color_ptr_up:
+	lda color_ptr
+	sec
+	sbc #(MAX_COLS*2)
+	sta color_ptr
+	lda color_ptr+1
+	sbc #0
+	sta color_ptr+1
+	rts
+	
+color_ptr_newline:
+	lda cols
+	cmp #20
+	beq color_ptr_down
+	jsr color_ptr_down
+	jsr color_ptr_down
+	lda color_ptr
+	sec
+	sbc cols
+	bcs @skip0
+	dec color_ptr+1
+@skip0:
+	sec
+	sbc cols
+	sta color_ptr
+	bcs @skip2
+	dec color_ptr+1
+@skip2:
+	rts
+	
+	
+; ------------------------------------------------
+; Cursor adjustment routines: These not only adjust the cursor index variables,
+;	but also adjust the location of the cursor sprites accordingly.
+cursor_left:
+	lda cursor_x
+	beq @return
+	dec cursor_x
+	lda OUTER_SPRITE_X
+	sec
+	sbc #16
+	sta OUTER_SPRITE_X
+	lda INNER_SPRITE_X
+	sec
+	sbc #16
+	sta INNER_SPRITE_X
+	bcs @return
+	lda #$00
+	sta SPRITES_X_MSB
+@return:
+	rts
+	
+cursor_right:
+	inc cursor_x
+	lda cursor_x
+	dec cursor_x
+	cmp cols
+	beq @return
+	inc cursor_x
+	lda OUTER_SPRITE_X
+	clc
+	adc #16
+	sta OUTER_SPRITE_X
+	lda INNER_SPRITE_X
+	clc
+	adc #16
+	sta INNER_SPRITE_X
+	bcc @return
+	lda #$03
+	sta SPRITES_X_MSB
+@return:
+	rts
+	
+cursor_up:
+	lda cursor_y
+	beq @return
+	dec cursor_y
+	lda OUTER_SPRITE_Y
+	sec
+	sbc #16
+	sta OUTER_SPRITE_Y
+	lda INNER_SPRITE_Y
+	sec
+	sbc #16
+	sta INNER_SPRITE_Y
+@return:
+	rts
+	
+cursor_down:
+	inc cursor_y
+	lda cursor_y
+	dec cursor_y
+	cmp rows
+	beq @return
+	inc cursor_y
+	lda OUTER_SPRITE_Y
+	clc
+	adc #16
+	sta OUTER_SPRITE_Y
+	lda INNER_SPRITE_Y
+	clc
+	adc #16
+	sta INNER_SPRITE_Y
+@return:
+	rts
+
+
+; ------------------------------------------------
+; Stack-queue routines: Add or fetch the cells pointer, current line, and
+;	current column values from the stack-queue and update the stack-queue
+;	pointer accordingly
+stack_queue_put:
+	ldy #0
+	lda cells_ptr
+	sta (stack_queue_ptr), y
+	iny
+	lda cells_ptr+1
+	sta (stack_queue_ptr), y
+	iny
+	lda current_line
+	sta (stack_queue_ptr), y
+	iny
+	lda current_col
+	sta (stack_queue_ptr), y
+	lda stack_queue_ptr
+	clc
+	adc #4
+	sta stack_queue_ptr
+	lda stack_queue_ptr+1
+	adc #0
+	sta stack_queue_ptr+1
+	rts
+	
+stack_queue_get:
+	lda stack_queue_ptr
+	sec
+	sbc #4
+	sta stack_queue_ptr
+	lda stack_queue_ptr+1
+	sbc #0
+	sta stack_queue_ptr+1
+	ldy #0
+	lda (stack_queue_ptr), y
+	sta cells_ptr
+	iny
+	lda (stack_queue_ptr), y
+	sta cells_ptr+1
+	iny
+	lda (stack_queue_ptr), y
+	sta current_line
+	iny
+	lda (stack_queue_ptr), y
+	sta current_col
+	rts
+	
+	
+; ------------------------------------------------
+; ********** Abstract Looping Routines ***********
+
+; With the cells array pointer and x/y position variables set prior to the call,
+;	this subroutine performs an abstract task on each of the cells adjacent
+;	to the original. The address of the abstract task's subroutine is loaded
+;	into the subroutine pointer before this routine is called.
+
+; The cells array pointer is returned to the center after each cell in a row is
+;	processed. This is inefficient, but was done in order to handle
+;	potential collisions with the edge of the board. This routine may
+;	evetually be rewritten with a less clunky solution.
+for_all_surrounding:
+	lda #0
+	sta line_of_three
+@check_top_row:
+	lda current_line
+	bne @do_first_row
+	inc line_of_three
+	jmp @process_row
+@do_first_row:
+	jsr cells_ptr_up
+	dec current_line
+@process_row:
+@left_col:
+	lda current_col
+	beq @middle_col
+	jsr cells_ptr_left
+	dec current_col
+	jsr do_task
+	inc current_col
+	jsr cells_ptr_right
+@middle_col:
+	lda line_of_three
+	cmp #1
+	beq @right_col
+	jsr do_task
+@right_col:
+	inc current_col
+	lda current_col
+	dec current_col
+	cmp cols
+	beq @next_line
+	jsr cells_ptr_right
+	inc current_col
+	jsr do_task
+	dec current_col
+	jsr cells_ptr_left
+@next_line:
+	lda line_of_three
+	cmp #2
+	bne @not_last_row
+	jsr cells_ptr_up
+	dec current_line
+	rts
+@not_last_row:
+	lda line_of_three
+	cmp #1
+	bne @to_next
+	inc current_line
+	lda current_line
+	dec current_line
+	cmp rows
+	beq @end
+@to_next:
+	inc line_of_three
+	inc current_line
+	jsr cells_ptr_down
+	jmp @process_row
+@end:
+	rts
+	
+	
+; Simply jumps to the subroutine stored in the subroutine pointer. The rts
+;	instruction at the end of the stored subroutine will return execution to
+;	the point in for_all_surrounding from which do_task was called.
+do_task:
+	jmp (subroutine_ptr)
+	
+
+; *********** Other Common Subroutines ***********
+
+; Returns a pseudorandom byte in the accumulator. 
+get_random_byte:
+	lda rand_seed+1
+	lsr a
+	lda rand_seed
+	ror a
+	eor rand_seed+1
+	sta rand_seed+1
+	ror a
+	eor rand_seed
+	sta rand_seed
+	eor rand_seed+1
+	rts
+
+
+; This routine is tacked onto the beginning of the existing interupt service
+;	routine, which fires 60 times per second. Its purpose is to update the 
+;	counter on the right side of the status bar that keeps track of how many 
+;	seconds have elapsed since the start of the current game. interrupts_clock 
+;	is initialized to 60, and each time the interrupt fires, if a game is in 
+;	progress and the board is being shown, the counter is decremented. When it 
+;	hits zero, 60 is loaded back into interrupts_clock, then the status bar 
+;	counter is updated. When it reaches 1000 and can no longer fit in three 
+;	digits, the counter shows three dashes, indicating an out-of-range value.
+interrupt_service_extension:
+	lda game_over
+	cmp #1
+	bne @to_prev_irq
+	lda showing_text
+	bne @to_prev_irq
+	dec interrupts_clock
+	bne @to_prev_irq
+	lda #60
+	sta interrupts_clock
+	lda seconds_clock
+	cmp #$2D
+	beq @to_prev_irq
+	lda seconds_clock
+	cmp #$39
+	bne @update_seconds_clock
+	lda seconds_clock+1
+	cmp #$39
+	bne @update_seconds_clock
+	lda seconds_clock+2
+	cmp #$39
+	bne @update_seconds_clock
+	lda #$2D
+	sta seconds_clock
+	sta seconds_clock+1
+	sta seconds_clock+2
+	jmp @flush_to_screen
+@update_seconds_clock:
+	inc seconds_clock+2
+	lda #$3A
+	cmp seconds_clock+2
+	bne @flush_to_screen
+	lda #$30
+	sta seconds_clock+2
+	inc seconds_clock+1
+	lda #$3A
+	cmp seconds_clock+1
+	bne @flush_to_screen
+	lda #$30
+	sta seconds_clock+1
+	inc seconds_clock
+@flush_to_screen:
+	ldy #0
+	lda seconds_clock
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+1
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+2
+	sta (seconds_clock_ptr),y
+@to_prev_irq:
+	jmp STOCK_ISR
+	
+
+; These two routines show and hide the two sprites that make up the cursor,
+;	respectively.
+show_sprites:
+	lda SHOW_SPRITES_REG
+	ora #$03
+	sta SHOW_SPRITES_REG
+	rts
+
+hide_sprites:
+	lda SHOW_SPRITES_REG
+	and #$FC
+	sta SHOW_SPRITES_REG
+	rts
+	
+; These two routines show and hide the five sprites that are used to draw the
+;	left border when the maximum number of columns are used.
+show_left_border:
+	lda cols
+	cmp #MAX_COLS
+	bne @end
+	lda SHOW_SPRITES_REG
+	ora #$7C
+	sta SHOW_SPRITES_REG
+@end:
+	rts
+	
+hide_left_border:
+	lda SHOW_SPRITES_REG
+	and #$83
+	sta SHOW_SPRITES_REG
+	rts
+
+; These two routines show and hide the screen. Used when updating the color RAM
+;	when screens are switched, in order to avoid briefly showing incorrect
+;	colors.
+show_screen:
+	lda VIC_SCREEN_CTRL
+	ora #$10
+	sta VIC_SCREEN_CTRL
+	rts
+	
+hide_screen:
+	lda VIC_SCREEN_CTRL
+	and #$EF
+	sta VIC_SCREEN_CTRL
+	rts
+	
+	
+; Simply wait for any key to be pressed. Code of key pressed is in accumulator.
+await_input:
+	jsr GETIN
+	beq await_input
+	rts
+	
+	
+; When a board smaller than 12x20 is used, the remaining screen space is filled
+;	with full-block characters that seamlessly blend with the screen border.
+;	When the border changes color (green for win, red for loss, dark gray For
+;	in progress or not started), this routine sets color RAM for these border
+;	characters to the appropriate color.
+draw_border:
+	lda scratch
+	pha
+	lda #<COLOR
+	sta color_ptr
+	lda #>COLOR
+	sta color_ptr+1
+	lda #MAX_ROWS
+	sec
+	sbc rows
+	sta scratch
+	lda #MAX_ROWS
+	clc
+	adc rows
+	sta scratch+1
+	inc scratch+1
+	lda #MAX_COLS
+	sec
+	sbc cols
+	sta scratch+2
+	lda #MAX_COLS
+	clc
+	adc cols
+	sta scratch+3
+	ldx #0
+	ldy #0
+@row_loop:
+	cpx scratch
+	bcc @full_row
+	cpx scratch+1
+	bcs @full_row
+@col_loop:
+	cpy scratch+2
+	bcc @store_partial
+	cpy scratch+3
+	bcc @advance
+@store_partial:
+	pla
+	sta (color_ptr),y
+	pha
+@advance:
+	iny
+	cpy #(MAX_COLS*2)
+	bne @col_loop
+	jmp @next_row
+@full_row:
+	pla
+@loop:
+	sta (color_ptr),y
+	iny
+	cpy #(MAX_COLS*2)
+	bne @loop
+	pha
+@next_row:
+	ldy #0
+	jsr color_ptr_down
+	inx
+	cpx #(MAX_ROWS*2+1)
+	bne @row_loop
+	pla
+	rts
+
+
+; Sets up color RAM and VIC to display the splash screen and waits for input.
+show_intro_screen:
+	lda #1
+	sta showing_text
+	jsr fill_color_white
+	lda #MID_GRAY
+	sta COLOR+4
+	sta COLOR+5
+	sta COLOR+34
+	sta COLOR+35
+	sta COLOR+44
+	sta COLOR+45
+	sta COLOR+74
+	sta COLOR+75
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$30
+	sta VIC_MEM_CTRL
+	jsr show_screen
+	jsr await_input
+	jsr hide_screen
+	rts
+	
+	
+; Used when showing the intro/splash screen with the I key. Does additional
+;	graphics processing unnecessary when showing this screen for the
+;	first time, including showing the board again when dismissed.
+show_intro_again:
+	lda FRAME_COLOR
+	sta current_color
+	lda #BLACK
+	sta FRAME_COLOR
+	jsr hide_left_border
+	jsr hide_sprites
+	jsr hide_screen
+	jsr backup_board_color
+	jsr show_intro_screen
+	lda game_over
+	beq @keep_sprites_hidden
+	jsr show_sprites
+@keep_sprites_hidden:
+	jsr show_left_border
+	lda current_color
+	sta FRAME_COLOR
+	jsr show_board
+	rts
+	
+	
+; Shows the three screens of the "how to play" text, one after the other in
+;	order, waiting for user input in between.
+show_howto_screen:
+	lda #1
+	sta showing_text
+	lda FRAME_COLOR
+	sta current_color
+	lda #BLACK
+	sta FRAME_COLOR
+	jsr hide_left_border
+	jsr hide_sprites
+	jsr hide_screen
+	jsr backup_board_color
+	jsr fill_color_white
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$50
+	sta VIC_MEM_CTRL
+	jsr show_screen
+	jsr await_input
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$60
+	sta VIC_MEM_CTRL
+	jsr await_input
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$70
+	sta VIC_MEM_CTRL
+	jsr await_input
+	jsr hide_screen
+	lda game_over
+	beq @keep_sprites_hidden
+	jsr show_sprites
+	jsr show_left_border
+@keep_sprites_hidden:
+	jsr show_left_border
+	lda current_color
+	sta FRAME_COLOR ; Fall through to show_board
+	
+	
+; Switches the VIC to show the game board, retrieving the board's color info
+;	from the backup page and placing it in color RAM.
+show_board:
+	lda #<BOARD_COLOR_BCKUP
+	sta g_src_ptr
+	lda #>BOARD_COLOR_BCKUP
+	sta g_src_ptr+1
+	lda #<COLOR
+	sta g_dest_ptr
+	lda #>COLOR
+	sta g_dest_ptr+1
+	jsr copy_screen_ram
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$20
+	sta VIC_MEM_CTRL
+	lda #0
+	sta showing_text
+	jsr show_screen
+	rts
+
+
+; Shows the board selection screen. If the screen is being shown for the first
+;	time, the color RAM for the line describing the "cancel" action is filled
+;	with black, since board selection cannot be canceled before an initial board
+;	is chosen. prng_seeded is used to determine when the screen is being shown
+;	for the first time, as since the low byte of the seed is populated when
+;	submitting the inital board, the seed is only completely empty once.
+show_new_board_screen:
+	lda #1
+	sta showing_text
+	jsr fill_color_white
+	lda prng_seeded
+	bne @dont_hide_cancel
+	lda #<NEW_BOARD_CANCEL
+	sta color_ptr
+	lda #>NEW_BOARD_CANCEL
+	sta color_ptr+1
+	ldy #39
+	lda #BLACK
+@loop:
+	sta (color_ptr),y
+	dey
+	bpl @loop
+@dont_hide_cancel:
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$40
+	sta VIC_MEM_CTRL
+	jsr show_screen
+	jsr handle_select_board
+	jsr hide_screen
+	rts
+	
+	
+; Like show_intro_again, this routine performs extra steps that aren't needed
+;	when the screen is shown on startup. This includes popping the return
+;	address from the stack if a new board is chosen, as execution must be
+;	redirected to board initialization instead of the inner game loop.
+show_new_board_again:
+	lda FRAME_COLOR
+	sta current_color
+	lda #BLACK
+	sta FRAME_COLOR
+	jsr hide_left_border
+	jsr hide_sprites
+	jsr hide_screen
+	jsr backup_board_color
+	jsr show_new_board_screen
+	lda scratch+1
+	beq @not_new_board
+	pla
+	pla
+	jmp new_board
+@not_new_board:
+	lda game_over
+	beq @keep_sprites_hidden
+	jsr show_sprites
+@keep_sprites_hidden:
+	jsr show_left_border
+	lda current_color
+	lda current_color
+	sta FRAME_COLOR
+	jsr show_board
+	rts
+
+	
+; Called by show_new_board_screen to handle user input and checking of board
+;	constraints. Stores 1 in scratch+1 if a new board is selected, and stores
+;	0 if the operation is canceled. If called from a game in progress,
+;	show_new_board_again uses this stored value to determine whether to reset
+;	the board.
+handle_select_board:
+	lda current_color
+	pha 
+	lda rows
+	sta scratch
+	lda cols
+	sta scratch+1
+	lda mines
+	sta scratch+2
+	jsr set_max_mines
+await_loop:
+	jsr await_input
+@check_f1:
+	cmp #$85
+	bne @check_f2
+	beq try_inc_rows
+@check_f2:
+	cmp #$89
+	bne @check_f3
+	beq try_dec_rows
+@check_f3:
+	cmp #$86
+	bne @check_f4
+	beq try_inc_cols
+@check_f4:
+	cmp #$8A
+	bne @check_f5
+	beq try_dec_cols
+@check_f5:
+	cmp #$87
+	bne @check_f6
+	beq try_inc_mines
+@check_f6:
+	cmp #$8B
+	bne @check_return
+	beq try_dec_mines
+@check_return:
+	cmp #$0D
+	bne @check_del
+	jmp submit_board
+@check_del:
+	cmp #$14
+	bne await_loop
+	lda prng_seeded
+	beq await_loop
+	jmp cancel_new_board
+	
+	
+; If the row counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary row counter, flush it to screen, and 
+;	recalculate the mine count constraint.
+try_inc_rows:
+	lda scratch
+	cmp #12
+	beq await_loop
+	inc scratch
+	jsr set_row_setting
+	jsr set_max_mines
+	jmp await_loop
+	
+	
+; If the row counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary row counter, flush it to screen, and
+;	recalculate the mine count constraint. Finally, jump to routine that checks
+;	if the current mine counter exceeds the new constraint.
+try_dec_rows:
+	lda scratch
+	cmp #3
+	beq await_loop
+	dec scratch
+	jsr set_row_setting
+	jsr set_max_mines
+	jmp check_max_mines
+	
+	
+; If the column counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary column counter, flush it to screen, and 
+;	recalculate the mine count constraint.
+try_inc_cols:
+	lda scratch+1
+	cmp #20
+	beq await_loop
+	inc scratch+1
+	jsr set_col_setting
+	jsr set_max_mines
+	jmp await_loop
+	
+	
+; If the column counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary column counter, flush it to screen, and
+;	recalculate the mine count constraint. Finally, jump to routine that checks
+;	if the current mine counter exceeds the new constraint.
+try_dec_cols:
+	lda scratch+1
+	cmp #4
+	beq await_loop
+	dec scratch+1
+	jsr set_col_setting
+	jsr set_max_mines
+	jmp check_max_mines
+	
+	
+; If the mine counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary mine counter and flush it to the screen.
+try_inc_mines:
+	lda scratch+2
+	cmp scratch+3
+	bne @no_jump 
+	jmp await_loop
+@no_jump:
+	inc scratch+2
+	jsr set_mines_setting
+	jmp await_loop
+	
+	
+; If the mine counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary mine counter and flush it to the screen.
+try_dec_mines:
+	lda scratch+2
+	cmp #1
+	bne @no_jump 
+	jmp await_loop
+@no_jump:
+	dec scratch+2
+	jsr set_mines_setting
+	jmp await_loop
+	
+	
+; Checks if the current mine counter exceeds the max mines constraint, and if
+;	so, sets the current mine counter to the maximum.
+check_max_mines:
+	lda scratch+2
+	cmp scratch+3
+	beq @not_greater
+	bcc @not_greater
+	lda scratch+3
+	sta scratch+2
+	jsr set_mines_setting
+@not_greater:
+	jmp await_loop
+	
+	
+; Sets the maximum mine count constraint to (rows*cols)-9, based on the current
+;	row and column counters
+set_max_mines:
+	lda #0
+	ldx scratch
+	clc
+@max_mines_loop:
+	adc scratch+1
+	dex
+	bne @max_mines_loop
+	sec
+	sbc #9
+	sta scratch+3
+	rts
+
+
+; Sets the real row, column, and mine count variables to the values stored in
+;	the temporary scratch variables, pops the border color from the stack and
+;	discards it, then stores #1 in scratch+1 to indicate that a new board was
+;	chosen before returning to show_new_board_screen.
+submit_board:
+	lda scratch
+	sta rows
+	lda scratch+1
+	sta cols
+	lda scratch+2
+	sta mines
+	pla
+	lda #1
+	sta scratch+1
+	rts
+	
+	
+; Restores the previously-selected board values to the screen so they will be
+;	ready for the next time the new board screen is shown, then pops the border
+;	color from the stack and restores it to scratch (current_color). Finally,
+;	stores #0 in scratch+1 to indicate that the new board operation was
+;	canceled before returning to show_new_board_screen.
+cancel_new_board:
+	lda rows
+	sta scratch
+	lda cols
+	sta scratch+1
+	lda mines
+	sta scratch+2
+	jsr set_row_setting
+	jsr set_col_setting
+	jsr set_mines_setting
+	pla
+	sta current_color
+	lda #0
+	sta scratch+1
+	rts
+	
+	
+; Flushes the temporary row counter value to screen.
+set_row_setting:
+	lda scratch
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta ROWS_SETTING+1
+	txa
+	ora #$30
+	sta ROWS_SETTING
+	rts
+	
+	
+; Flushes the temporary column counter value to screen.
+set_col_setting:
+	lda scratch+1
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta COLS_SETTING+1
+	txa
+	ora #$30
+	sta COLS_SETTING
+	rts
+
+
+; Flushes the temporary mine counter value to screen.
+set_mines_setting:
+	lda scratch+2
+	ldx #0
+	ldy #0
+@calc_100s:
+	cmp #100
+	bcc @calc_10s
+	iny
+	sec
+	sbc #100
+	bcs @calc_100s
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta MINES_SETTING+2
+	txa
+	ora #$30
+	sta MINES_SETTING+1
+	tya
+	ora #$30
+	sta MINES_SETTING
+	rts
+	
+
+; Copies 1K of memory from the location in g_src_ptr to the location in
+;	g_dest_ptr, performing the task at the address stored in subroutine_ptr
+;	for each byte.
+copy_screen_inner:
+	ldx #0
+	ldy #0
+@loop:
+	lda (g_src_ptr), y
+	jsr do_task
+	sta (g_dest_ptr), y
+	iny
+	bne @loop
+	inc g_src_ptr+1
+	inc g_dest_ptr+1
+	inx
+	cpx #4
+	bne @loop
+	rts
+	
+
+; Converts a PETSCII code to a screen RAM code
+convert_screen_code:
+	cmp #$40
+	bcc @no_change
+	cmp #$60
+	bcs @no_change
+	clc
+	adc #$C0
+@no_change:
+	rts
+	
+	
+; Nothing. The purpose of this subroutine is as an empty value in the
+;	subroutine pointer as an alternative to convert_screen_code when not
+;	copying text.
+no_op:
+	rts
+	
+	
+; Simply copies the bytes using copy_screen_inner (no_op in subroutine_ptr)
+copy_screen_ram:
+	lda #<no_op
+	sta subroutine_ptr
+	lda #>no_op
+	sta subroutine_ptr+1
+	jmp copy_screen_inner
+	
+	
+; Loads convert_screen_code into subroutine_ptr and calls copy_screen_inner.
+;	This is used to copy a text screen into memory. The text is stored as
+;	ASCII/PETSCII for the sake of convenience, so the values must be
+;	converted to screen codes.
+copy_text_screen:
+	lda #<convert_screen_code
+	sta subroutine_ptr
+	lda #>convert_screen_code
+	sta subroutine_ptr+1
+	jmp copy_screen_inner
+	
+
+; Fills color memory with white
+fill_color_white:
+	lda #<COLOR
+	sta g_dest_ptr
+	lda #>COLOR
+	sta g_dest_ptr+1
+	ldx #0
+	ldy #0
+@loop:
+	lda #WHITE
+	sta (g_dest_ptr), y
+	iny
+	bne @loop
+	inc g_dest_ptr+1
+	inx
+	cpx #4
+	bne @loop
+	rts
+	
+
+; Copyies color RAM into the 1K section used to store a backup of the board
+;	colors. The inverse is performed in show_board.
+backup_board_color:
+	lda #<COLOR
+	sta g_src_ptr
+	lda #>COLOR
+	sta g_src_ptr+1
+	lda #<BOARD_COLOR_BCKUP
+	sta g_dest_ptr
+	lda #>BOARD_COLOR_BCKUP
+	sta g_dest_ptr+1
+	jsr copy_screen_ram
+	rts
+	
+	
+; Initializes the left counter in the status bar to the number of mines on the
+;	board. This execution path is used when starting a new game, bypassing the
+;	count of currently-placed flags that normally occurs.
+init_flags_count:
+	lda mines
+	jmp set_mine_counter
+	
+	
+; Counts the number of flags on the board, then subtracts this value from the
+;	number of mines with the result in the accumulator. If there are more flags
+;	than mines and the result of the subtraction is negative, the accumulator
+;	is negated and #$FF is stored in scratch+1 to tell set_mine_counter that a
+;	negative sign should be displayed.
+set_flags_count:
+	lda #<cells_array
+	sta cells_ptr
+	lda #>cells_array
+	sta cells_ptr+1
+	ldy #0
+	ldx #0
+@loop:
+	cpy total_cells
+	beq @end
+	lda (cells_ptr), y
+	and #$20
+	beq @next
+	inx
+@next:
+	iny
+	jmp @loop
+@end:
+	stx scratch+1
+	lda mines
+	sec
+	sbc scratch+1
+	bcs @not_negative
+	ldx #$FF
+	stx scratch+1
+	eor #$FF
+	adc #1
+	jmp set_mine_counter
+@not_negative:
+	ldx #0
+	stx scratch+1
+	
+	
+; Sets the left counter in the status bar to the value in the accumulator.
+;	#$FF in scratch+1 indicates that a negative sign should be displayed. If
+;	the accumulator value is greater than 99, three dashes are displayed since
+;	the value does not fit in two digits.
+set_mine_counter:	
+	ldy scratch+1
+	beq @not_out_of_bounds
+	cmp #100
+	bcs @all_dashes
+@not_out_of_bounds:
+	ldx #0
+@calc_100s:
+	cmp #100
+	bcc @store_100s
+	sbc #100
+	inx
+	bne @calc_100s
+@store_100s:
+	ldy scratch+1
+	bpl @store
+	ldx #$2D
+@store:
+	stx scratch
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store_10s
+	sbc #10
+	inx
+	bne @calc_10s
+@store_10s:
+	stx scratch+1
+	ora #$30
+	sta mines_left+2
+	lda scratch
+	cmp #$2D
+	beq @negative
+	ora #$30
+@negative:
+	sta mines_left
+	lda scratch+1
+	ora #$30
+	sta mines_left+1
+	jmp @update_screen
+@all_dashes:
+	lda #$2D
+	sta mines_left
+	sta mines_left+1
+	sta mines_left+2
+@update_screen:
+	ldy #0
+	lda mines_left
+	sta (mines_left_ptr),y
+	iny
+	lda mines_left+1
+	sta (mines_left_ptr),y
+	iny
+	lda mines_left+2
+	sta (mines_left_ptr),y
+	rts
+	
+	
 	
 ; ******************************************************************************
 ; * Graphics                                                                   *
@@ -3160,6 +3153,8 @@ new_board_screen:
 .byte "     del: cancel and resume game        "
 .byte "                                        "
 
+
+; Graphics data for the two sprites that make up the board cursor
 sprite_outer:
 .byte %11111111, %11111111, %11100000
 .byte %10000000, %00000000, %00100000
@@ -3206,6 +3201,8 @@ sprite_inner:
 .byte %00000000, %00000000, %00000000
 .byte %00000000, %00000000, %00000000
 
+; Graphics data used to form five identical sprites used to form the left board
+;	border when the maximum-width board is used.
 sprite_border:
 .byte %10000000, %00000000, %00000000
 .byte %10000000, %00000000, %00000000
@@ -3706,4 +3703,3 @@ flag:
 ; This label is for the assembler to use for determining the location of the
 ;	cells_array and stack-queue.
 after_graphics:
-
