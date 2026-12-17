@@ -5,8 +5,10 @@
 .segment "CODE"
 
 
+
 ; Jump to the location of initial program execution
 	jmp start
+
 
 
 ;*******************************************************************************
@@ -20,20 +22,17 @@
 
 
 ; Keyboard I/O
-CHROUT = $FFE4
-
+GETIN = $FFE4
 
 ; Interrupt-handling
-IRQ_VECTOR     = $0314
-IRQ_PER_SECOND = 60
-
+IRQ_VECTOR = $0314
+STOCK_ISR  = $EA31
 
 ; SID chip addresses used for pseudorandom number generation
 SID_CTRL_3      = $D412
 SID_FREQ_3_LOW  = $D40E
 SID_FREQ_3_HIGH = $D40F
-RANDOM          = $D41B
-
+NOISE           = $D41B
 
 ; Video mode and video memory constants
 FRAME_COLOR        = $D020
@@ -47,12 +46,17 @@ CHAR_CUSTOM_SYMBS  = $4000
 CHAR_CUSTOM_GRAPH  = $4200
 SCREEN_BOARD       = $4800
 SCREEN_SPLASH      = $4C00
-SCREEN_GAMESTATS   = $5000
+SCREEN_NEW_BOARD   = $5000
 SCREEN_HOWTO_1     = $5400
 SCREEN_HOWTO_2     = $5800
 SCREEN_HOWTO_3     = $5C00
 BOARD_COLOR_BCKUP  = $7800
 
+; Fixed screen locations that get updated while the program is running
+ROWS_SETTING     = SCREEN_NEW_BOARD+(3*40)+24
+COLS_SETTING     = SCREEN_NEW_BOARD+(4*40)+24
+MINES_SETTING    = SCREEN_NEW_BOARD+(5*40)+23
+NEW_BOARD_CANCEL = COLOR+(23*40)
 
 ; Color value constants
 BLACK      = $00
@@ -68,33 +72,49 @@ CYAN       = $33
 GREEN      = $55
 BROWN      = $99
 ORANGE     = $88
-
+YELLOW     = $77
 
 ; Sprite addresses and constants
-INNER_SPRITE_X        = $D000
-INNER_SPRITE_Y        = $D001
-OUTER_SPRITE_X        = $D002
-OUTER_SPRITE_Y        = $D003
-SPRITES_X_MSB         = $D010
-INNER_SPRITE_LOCATION = $4400
-OUTER_SPRITE_LOCATION = $4440
-INNER_SPRITE_POINTER  = $4BF9
-OUTER_SPRITE_POINTER  = $4BF8
-INNER_SPRITE_COLOR    = $D027
-OUTER_SPRITE_COLOR    = $D028
-SHOW_SPRITES_REG      = $D015
-
-
-; Status screen counter addresses
-SECONDS_CLOCK = SCREEN_GAMESTATS+624
-MINES_LEFT    = SCREEN_GAMESTATS+504
-
+INNER_SPRITE_X         = $D000
+INNER_SPRITE_Y         = $D001
+OUTER_SPRITE_X         = $D002
+OUTER_SPRITE_Y         = $D003
+BORDER_SPRITE_0_X      = $D004
+BORDER_SPRITE_0_Y      = $D005
+BORDER_SPRITE_1_X      = $D006
+BORDER_SPRITE_1_Y      = $D007
+BORDER_SPRITE_2_X      = $D008
+BORDER_SPRITE_2_Y      = $D009
+BORDER_SPRITE_3_X      = $D00A
+BORDER_SPRITE_3_Y      = $D00B
+BORDER_SPRITE_4_X      = $D00C
+BORDER_SPRITE_4_Y      = $D00D
+SPRITES_X_MSB          = $D010
+INNER_SPRITE_LOCATION  = $4400
+OUTER_SPRITE_LOCATION  = $4440
+BORDER_SPRITE_LOCATION = $4480
+INNER_SPRITE_POINTER   = $4BF8
+OUTER_SPRITE_POINTER   = $4BF9
+BORDER_SPRITE_0_PTR    = $4BFA
+BORDER_SPRITE_1_PTR    = $4BFB
+BORDER_SPRITE_2_PTR    = $4BFC
+BORDER_SPRITE_3_PTR    = $4BFD
+BORDER_SPRITE_4_PTR    = $4BFE
+INNER_SPRITE_COLOR     = $D027
+OUTER_SPRITE_COLOR     = $D028
+BORDER_SPRITE_0_COLOR  = $D029
+BORDER_SPRITE_1_COLOR  = $D02A
+BORDER_SPRITE_2_COLOR  = $D02B
+BORDER_SPRITE_3_COLOR  = $D02C
+BORDER_SPRITE_4_COLOR  = $D02D
+SHOW_SPRITES_REG       = $D015
+SPRITE_EXPAND_Y        = $D017
+SPRITE_COLLISION       = $D01E
 
 ; Game constants
-X_RANGE     = 20
-Y_RANGE     = 12
-TOTAL_CELLS = (X_RANGE*Y_RANGE)
-MINES       = 40
+MAX_COLS     = 20
+MAX_ROWS     = 12
+MAX_CELLS    = (MAX_COLS*MAX_ROWS)
 
 
 ;*******************************************************************************
@@ -106,8 +126,7 @@ MINES       = 40
 ;	not yet been started (board mines are not yet initialized).
 game_over = $02
 
-
-; $03 and $04 are scratch variables, used for several purposes.
+; $03-$06 are scratch variables, used for several purposes.
 scratch       = $03
 mines_placed  = scratch
 board_updated = scratch
@@ -115,49 +134,81 @@ line_of_three = scratch+1
 current_color = scratch
 num_flags     = scratch
 
-
 ; Stores the position of the cursor on-screen, in board tiles. 
-cursor_x = $05
-cursor_y = $06
-
+cursor_x = $07
+cursor_y = $08
 
 ; These store line and column indexes for iterating through the board. 
 ;	These are used instead of indirect indexing when graphics are being
 ;	manipulated and when a cell's neighbors need to be processed.
-current_line = $9B
-current_col  = $9C
-
+current_line = $09
+current_col  = $0A
 
 ; Pointers into various memory locations used in the representation of cells.
-cells_ptr       = $FB
-color_ptr       = $FD
-g_dest_ptr      = $F7
-g_src_ptr       = $F9
-stack_queue_ptr = $BB
-
+cells_ptr       = $0B
+color_ptr       = $0D
+g_dest_ptr      = $0F
+g_src_ptr       = $11
+stack_queue_ptr = $13
 
 ; Stores an address to be jumped to for a specific operation, used for looping
 ;	through adjacent cells performing an abstract task.
-subroutine_ptr = $C1
+subroutine_ptr = $15
 
+; Seed for pseudorandom number generation. SID chip noise channel is used to
+;	populate its initial value. The low byte is seeded (and guaranteed to be
+;	nonzero) when the board size is first chosen, and the high byte is seeded
+;	when the first game is started.
+rand_seed = $17
 
-; Stores the value of the IRQ vector $0314-5 when the program is first loaded
-interrupt_service_prev = $57
+; 0 if pseudorandom number generator is not yet seeded, 1 if it's half-seeded,
+;	or 129 if it's fully seeded.
+prng_seeded = $19
 
+; Initialized to 60. At each interrupt, if the game is active, the clock is 
+;	decremented. When it reaches 0, meaning that one second has elapsed, it is 
+;	reset to 60 and the characters at seconds_clock_ptr are updated.
+interrupts_clock = $1A
 
-; Initialized to IRQ_PER_SECOND at the start of a game. At each interrupt, if
-;	the game is active, the clock is decremented. When it reaches 0,
-;	meaning that one second has elapsed, it is reset to IRQ_PER_SECOND and
-;	the characters at SECONDS_CLOCK are updated.
-interrupts_clock = $52
+; Set to 1 while a text screen is being shown, or 0 while the board is being
+;	shown. The interrupt service routine only decrements the jiffy counter while
+;	this variable holds 0, so the game timer is paused when the board is not
+;	being shown.
+showing_text = $1B
+
+; Number of rows, columns, and mines in the current board.
+rows  = $1C
+cols  = $1D
+mines = $1E
+
+; Rows*cols, calculated each time the board size is changed.
+total_cells = $1F
+
+; Pointer to the character representing the top-left corner of the top-left
+;	cell, in text memory and color memory
+color_start = $20
+board_start = $22
+
+; Maximum 1-byte number modulo number of rows and columns. Zero if the Number
+;	of rows/columns divides 256.
+rand_range_x = $24
+rand_range_y = $25
+
+; Pointers to the high digit of each status bar counter in screen memory
+seconds_clock_ptr = $26
+mines_left_ptr    = $28
+
+; Temporary buffers used when updating status bar counters
+seconds_clock = $2A
+mines_left = $2D
+
 
 ; ******************************************************************************
 ; * Cells Array                                                                *
 ; ******************************************************************************
 
-
 ; The cell bytes array is located near the end of program memory, after the
-;	graphics. It is 240 bytes long, the same as the number of cells in the
+;	graphics. It is 240 bytes long, the same as the number of cells in a
 ;	20x12 board. It is explained here instead of at the end of the file for
 ;	the sake of readability.
 
@@ -173,16 +224,13 @@ interrupts_clock = $52
 ;	If the cell is a mine (bit 7 is set):
 ;	Bits 3-1: Unused.
 ;	Bit 0: Set if this specific cell was the one clicked by the player to
-;		lose the game.
-
-
+;	  lose the game.
 cells_array = after_graphics
 	
 	
 ; ******************************************************************************
 ; * Chain Click Stack-Queue                                                    *
 ; ******************************************************************************
-
 
 ; This structure is used when chain-clicking cells with zero adjacent mines. As
 ;	will be explained with the left-click routine, the original recursive
@@ -200,14 +248,13 @@ cells_array = after_graphics
 ;	implemented as a stack instead of a queue was convenience -- a stack
 ;	implementation only requires one pointer and can grow to whatever
 ;	arbitrary size is necessary without creeping through memory.
+stack_queue = (after_graphics+MAX_CELLS)
 
-stack_queue = (after_graphics+TOTAL_CELLS)
 
-	
+
 ;*******************************************************************************
 ;*  Common Subroutines                                                         *
 ;*******************************************************************************
-
 
 ; These subroutines are used throughout the code for various purposes, so they
 ;	are defined before the main game code for the sake of readability.
@@ -217,12 +264,10 @@ stack_queue = (after_graphics+TOTAL_CELLS)
 ; These are used to move pointers into the various structures used in the
 ; 	representation of the board, both in terms of state and graphics.
 
+
 ; ------------------------------------------------
-
-
 ; These four routines adjust the position of a pointer into the cell state 
 ;	array. Each cell is represented by one byte as explained above.
-
 cells_ptr_right:
 	inc cells_ptr
 	bne @end
@@ -241,7 +286,7 @@ cells_ptr_left:
 cells_ptr_up:
 	lda cells_ptr
 	sec
-	sbc #(X_RANGE)
+	sbc cols
 	sta cells_ptr
 	lda cells_ptr+1
 	sbc #0
@@ -251,20 +296,18 @@ cells_ptr_up:
 cells_ptr_down:
 	lda cells_ptr
 	clc
-	adc #(X_RANGE)
+	adc cols
 	sta cells_ptr
 	lda cells_ptr+1
 	adc #0
 	sta cells_ptr+1
 	rts
 	
+	
 ; ------------------------------------------------
-
-
 ; Graphics pointer manipulation routines: Adjust the position of a pointer
 ;	into text screen memory by cell line and column. These are only used
 ;	when populating the game board screen with graphics characters.
-
 g_dest_ptr_right:
 	inc g_dest_ptr
 	bne @end
@@ -280,11 +323,10 @@ g_dest_ptr_left:
 	dec g_dest_ptr
 	rts
 	
-	
 g_dest_ptr_down:
 	lda g_dest_ptr
 	clc
-	adc #(X_RANGE*2)
+	adc #(MAX_COLS*2)
 	sta g_dest_ptr
 	lda g_dest_ptr+1
 	adc #0
@@ -294,21 +336,39 @@ g_dest_ptr_down:
 g_dest_ptr_up:
 	lda g_dest_ptr
 	sec
-	sbc #(X_RANGE*2)
+	sbc #(MAX_COLS*2)
 	sta g_dest_ptr
 	lda g_dest_ptr+1
 	sbc #0
 	sta g_dest_ptr+1
 	rts
 	
+g_dest_ptr_newline:
+	lda cols
+	cmp #20
+	beq g_dest_ptr_down
+	jsr g_dest_ptr_down
+	jsr g_dest_ptr_down
+	lda g_dest_ptr
+	sec
+	sbc cols
+	bcs @skip0
+	dec g_dest_ptr+1
+@skip0:
+	sec
+	sbc cols
+	sta g_dest_ptr
+	bcs @skip2
+	dec g_dest_ptr+1
+@skip2:
+	rts
+	
+	
 ; ------------------------------------------------
-
-
 ; Simply increment the graphics source pointer. Like the earlier set of
 ;	routines, this is only used when drawing cells on the board screen, and
 ;	and due to the way the set of character screen codes for each cell is
 ;	stored, no other manipulation is needed.
-
 g_src_ptr_advance:
 	inc g_src_ptr
 	bne @end
@@ -316,11 +376,10 @@ g_src_ptr_advance:
 @end:
 	rts
 	
+	
 ; ------------------------------------------------
-
 ; Color pointer manipulation routines: Adjust a pointer into color memory for
 ;	text mode. Used when drawing cells on the board.
-	
 color_ptr_right:
 	inc color_ptr
 	bne @end
@@ -339,7 +398,7 @@ color_ptr_left:
 color_ptr_down:
 	lda color_ptr
 	clc
-	adc #(X_RANGE*2)
+	adc #(MAX_COLS*2)
 	sta color_ptr
 	lda color_ptr+1
 	adc #0
@@ -349,20 +408,37 @@ color_ptr_down:
 color_ptr_up:
 	lda color_ptr
 	sec
-	sbc #(X_RANGE*2)
+	sbc #(MAX_COLS*2)
 	sta color_ptr
 	lda color_ptr+1
 	sbc #0
 	sta color_ptr+1
 	rts
 	
+color_ptr_newline:
+	lda cols
+	cmp #20
+	beq color_ptr_down
+	jsr color_ptr_down
+	jsr color_ptr_down
+	lda color_ptr
+	sec
+	sbc cols
+	bcs @skip0
+	dec color_ptr+1
+@skip0:
+	sec
+	sbc cols
+	sta color_ptr
+	bcs @skip2
+	dec color_ptr+1
+@skip2:
+	rts
+	
 	
 ; ------------------------------------------------
-
-
 ; Cursor adjustment routines: These not only adjust the cursor index variables,
 ;	but also adjust the location of the cursor sprites accordingly.
-	
 cursor_left:
 	lda cursor_x
 	beq @return
@@ -381,10 +457,11 @@ cursor_left:
 @return:
 	rts
 	
-	
 cursor_right:
+	inc cursor_x
 	lda cursor_x
-	cmp #(X_RANGE-1)
+	dec cursor_x
+	cmp cols
 	beq @return
 	inc cursor_x
 	lda OUTER_SPRITE_X
@@ -416,10 +493,11 @@ cursor_up:
 @return:
 	rts
 	
-	
 cursor_down:
+	inc cursor_y
 	lda cursor_y
-	cmp #(Y_RANGE-1)
+	dec cursor_y
+	cmp rows
 	beq @return
 	inc cursor_y
 	lda OUTER_SPRITE_Y
@@ -433,13 +511,11 @@ cursor_down:
 @return:
 	rts
 
+
 ; ------------------------------------------------
-
-
 ; Stack-queue routines: Add or fetch the cells pointer, current line, and
 ;	current column values from the stack-queue and update the stack-queue
 ;	pointer accordingly
-
 stack_queue_put:
 	ldy #0
 	lda cells_ptr
@@ -484,11 +560,9 @@ stack_queue_get:
 	sta current_col
 	rts
 	
+	
 ; ------------------------------------------------
-
-
 ; ********** Abstract Looping Routines ***********
-
 
 ; With the cells array pointer and x/y position variables set prior to the call,
 ;	this subroutine performs an abstract task on each of the cells adjacent
@@ -498,8 +572,7 @@ stack_queue_get:
 ; The cells array pointer is returned to the center after each cell in a row is
 ;	processed. This is inefficient, but was done in order to handle
 ;	potential collisions with the edge of the board. This routine may
-;	eventually be rewritten with a less clunky solution.
-
+;	evetually be rewritten with a less clunky solution.
 for_all_surrounding:
 	lda #0
 	sta line_of_three
@@ -526,8 +599,10 @@ for_all_surrounding:
 	beq @right_col
 	jsr do_task
 @right_col:
+	inc current_col
 	lda current_col
-	cmp #(X_RANGE-1)
+	dec current_col
+	cmp cols
 	beq @next_line
 	jsr cells_ptr_right
 	inc current_col
@@ -545,8 +620,10 @@ for_all_surrounding:
 	lda line_of_three
 	cmp #1
 	bne @to_next
+	inc current_line
 	lda current_line
-	cmp #(Y_RANGE-1)
+	dec current_line
+	cmp rows
 	beq @end
 @to_next:
 	inc line_of_three
@@ -560,65 +637,98 @@ for_all_surrounding:
 ; Simply jumps to the subroutine stored in the subroutine pointer. The rts
 ;	instruction at the end of the stored subroutine will return execution to
 ;	the point in for_all_surrounding from which do_task was called.
-
 do_task:
 	jmp (subroutine_ptr)
 	
 
 ; *********** Other Common Subroutines ***********
 
+; Returns a pseudorandom byte in the accumulator. 
+get_random_byte:
+	lda rand_seed+1
+	lsr a
+	lda rand_seed
+	ror a
+	eor rand_seed+1
+	sta rand_seed+1
+	ror a
+	eor rand_seed
+	sta rand_seed
+	eor rand_seed+1
+	rts
+
 
 ; This routine is tacked onto the beginning of the existing interupt service
-;	routine, which fires 60 times per second on an NTSC machine. Its purpose
-;	is to update the timer that keeps track of the number of seconds since
-;	the start of the current game -- If the game is in-progress, a counter
-;	is incremented, and when it hits 60, the timer display is updated. If
-;	the timer reaches 999, it stops updating.
-
+;	routine, which fires 60 times per second. Its purpose is to update the 
+;	counter on the right side of the status bar that keeps track of how many 
+;	seconds have elapsed since the start of the current game. interrupts_clock 
+;	is initialized to 60, and each time the interrupt fires, if a game is in 
+;	progress and the board is being shown, the counter is decremented. When it 
+;	hits zero, 60 is loaded back into interrupts_clock, then the status bar 
+;	counter is updated. When it reaches 1000 and can no longer fit in three 
+;	digits, the counter shows three dashes, indicating an out-of-range value.
 interrupt_service_extension:
 	lda game_over
 	cmp #1
 	bne @to_prev_irq
+	lda showing_text
+	bne @to_prev_irq
 	dec interrupts_clock
 	bne @to_prev_irq
-	lda #IRQ_PER_SECOND
+	lda #60
 	sta interrupts_clock
-	lda SECONDS_CLOCK
-	cmp #$39
-	bne @update_seconds_clock
-	lda SECONDS_CLOCK+1
-	cmp #$39
-	bne @update_seconds_clock
-	lda SECONDS_CLOCK+2
-	cmp #$39
+	lda seconds_clock
+	cmp #$2D
 	beq @to_prev_irq
+	lda seconds_clock
+	cmp #$39
+	bne @update_seconds_clock
+	lda seconds_clock+1
+	cmp #$39
+	bne @update_seconds_clock
+	lda seconds_clock+2
+	cmp #$39
+	bne @update_seconds_clock
+	lda #$2D
+	sta seconds_clock
+	sta seconds_clock+1
+	sta seconds_clock+2
+	jmp @flush_to_screen
 @update_seconds_clock:
-	inc SECONDS_CLOCK+2
+	inc seconds_clock+2
 	lda #$3A
-	cmp SECONDS_CLOCK+2
-	bne @to_prev_irq
+	cmp seconds_clock+2
+	bne @flush_to_screen
 	lda #$30
-	sta SECONDS_CLOCK+2
-	inc SECONDS_CLOCK+1
+	sta seconds_clock+2
+	inc seconds_clock+1
 	lda #$3A
-	cmp SECONDS_CLOCK+1
-	bne @to_prev_irq
+	cmp seconds_clock+1
+	bne @flush_to_screen
 	lda #$30
-	sta SECONDS_CLOCK+1
-	inc SECONDS_CLOCK
+	sta seconds_clock+1
+	inc seconds_clock
+@flush_to_screen:
+	ldy #0
+	lda seconds_clock
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+1
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+2
+	sta (seconds_clock_ptr),y
 @to_prev_irq:
-	jmp (interrupt_service_prev)
+	jmp STOCK_ISR
 	
 
 ; These two routines show and hide the two sprites that make up the cursor,
 ;	respectively.
-
 show_sprites:
 	lda SHOW_SPRITES_REG
 	ora #$03
 	sta SHOW_SPRITES_REG
 	rts
-
 
 hide_sprites:
 	lda SHOW_SPRITES_REG
@@ -626,17 +736,32 @@ hide_sprites:
 	sta SHOW_SPRITES_REG
 	rts
 	
+; These two routines show and hide the five sprites that are used to draw the
+;	left border when the maximum number of columns are used.
+show_left_border:
+	lda cols
+	cmp #MAX_COLS
+	bne @end
+	lda SHOW_SPRITES_REG
+	ora #$7C
+	sta SHOW_SPRITES_REG
+@end:
+	rts
+	
+hide_left_border:
+	lda SHOW_SPRITES_REG
+	and #$83
+	sta SHOW_SPRITES_REG
+	rts
 
 ; These two routines show and hide the screen. Used when updating the color RAM
 ;	when screens are switched, in order to avoid briefly showing incorrect
 ;	colors.
-
 show_screen:
 	lda VIC_SCREEN_CTRL
 	ora #$10
 	sta VIC_SCREEN_CTRL
 	rts
-	
 	
 hide_screen:
 	lda VIC_SCREEN_CTRL
@@ -645,41 +770,85 @@ hide_screen:
 	rts
 	
 	
-; Simply wait for any key to be pressed.
-
+; Simply wait for any key to be pressed. Code of key pressed is in accumulator.
 await_input:
-	jsr CHROUT
+	jsr GETIN
 	beq await_input
 	rts
 	
 	
-; Since the game board only uses 24 out of 25 rows, the final row of the screen
-;	is filled in with full-block characters. This routine sets the color
-;	RAM of these characters to match the frame color, which is stored in
-;	current_color.
-	
-draw_last_strip:
-	lda #>COLOR
-	clc
-	adc #3
-	sta color_ptr+1
+; When a board smaller than 12x20 is used, the remaining screen space is filled
+;	with full-block characters that seamlessly blend with the screen border.
+;	When the border changes color (green for win, red for loss, dark gray For
+;	in progress or not started), this routine sets color RAM for these border
+;	characters to the appropriate color.
+draw_border:
+	lda scratch
+	pha
 	lda #<COLOR
-	adc #192
 	sta color_ptr
-	lda current_color
-	ldy #(X_RANGE*2)
+	lda #>COLOR
+	sta color_ptr+1
+	lda #MAX_ROWS
+	sec
+	sbc rows
+	sta scratch
+	lda #MAX_ROWS
+	clc
+	adc rows
+	sta scratch+1
+	inc scratch+1
+	lda #MAX_COLS
+	sec
+	sbc cols
+	sta scratch+2
+	lda #MAX_COLS
+	clc
+	adc cols
+	sta scratch+3
+	ldx #0
+	ldy #0
+@row_loop:
+	cpx scratch
+	bcc @full_row
+	cpx scratch+1
+	bcs @full_row
+@col_loop:
+	cpy scratch+2
+	bcc @store_partial
+	cpy scratch+3
+	bcc @advance
+@store_partial:
+	pla
+	sta (color_ptr),y
+	pha
+@advance:
+	iny
+	cpy #(MAX_COLS*2)
+	bne @col_loop
+	jmp @next_row
+@full_row:
+	pla
 @loop:
-	sta (color_ptr), y
-	dey
-	bpl @loop
-@end:
+	sta (color_ptr),y
+	iny
+	cpy #(MAX_COLS*2)
+	bne @loop
+	pha
+@next_row:
+	ldy #0
+	jsr color_ptr_down
+	inx
+	cpx #(MAX_ROWS*2+1)
+	bne @row_loop
+	pla
 	rts
-	
 
-; Sets up color RAM and VIC to display the intro/splash screen and waits for
-;	input.
-	
+
+; Sets up color RAM and VIC to display the splash screen and waits for input.
 show_intro_screen:
+	lda #1
+	sta showing_text
 	jsr fill_color_white
 	lda #MID_GRAY
 	sta COLOR+4
@@ -697,26 +866,27 @@ show_intro_screen:
 	jsr show_screen
 	jsr await_input
 	jsr hide_screen
-	lda game_over
-	beq @keep_sprites_hidden
-	jsr show_sprites
-@keep_sprites_hidden:
 	rts
 	
 	
 ; Used when showing the intro/splash screen with the I key. Does additional
 ;	graphics processing unnecessary when showing this screen for the
 ;	first time, including showing the board again when dismissed.
-
 show_intro_again:
 	lda FRAME_COLOR
 	sta current_color
 	lda #BLACK
 	sta FRAME_COLOR
+	jsr hide_left_border
 	jsr hide_sprites
 	jsr hide_screen
 	jsr backup_board_color
 	jsr show_intro_screen
+	lda game_over
+	beq @keep_sprites_hidden
+	jsr show_sprites
+@keep_sprites_hidden:
+	jsr show_left_border
 	lda current_color
 	sta FRAME_COLOR
 	jsr show_board
@@ -725,12 +895,14 @@ show_intro_again:
 	
 ; Shows the three screens of the "how to play" text, one after the other in
 ;	order, waiting for user input in between.
-	
 show_howto_screen:
+	lda #1
+	sta showing_text
 	lda FRAME_COLOR
 	sta current_color
 	lda #BLACK
 	sta FRAME_COLOR
+	jsr hide_left_border
 	jsr hide_sprites
 	jsr hide_screen
 	jsr backup_board_color
@@ -755,43 +927,15 @@ show_howto_screen:
 	lda game_over
 	beq @keep_sprites_hidden
 	jsr show_sprites
+	jsr show_left_border
 @keep_sprites_hidden:
+	jsr show_left_border
 	lda current_color
-	sta FRAME_COLOR
-	jmp show_board
-
-
-; Shows the game stats screen, placing the correct characters in the "mines
-;	minus flags" line each time it's called.	
-	
-show_status_screen:
-	lda FRAME_COLOR
-	sta current_color
-	jsr backup_board_color
-	lda #BLACK
-	sta FRAME_COLOR
-	jsr hide_sprites
-	jsr hide_screen
-	jsr fill_color_white
-	lda VIC_MEM_CTRL
-	and #$01
-	ora #$40
-	sta VIC_MEM_CTRL
-	jsr set_flags_count
-	jsr show_screen
-	jsr await_input
-	jsr hide_screen
-	lda game_over
-	beq @keep_sprites_hidden
-	jsr show_sprites
-@keep_sprites_hidden:
-	lda current_color
-	sta FRAME_COLOR
+	sta FRAME_COLOR ; Fall through to show_board
 	
 	
 ; Switches the VIC to show the game board, retrieving the board's color info
 ;	from the backup page and placing it in color RAM.
-	
 show_board:
 	lda #<BOARD_COLOR_BCKUP
 	sta g_src_ptr
@@ -802,19 +946,357 @@ show_board:
 	lda #>COLOR
 	sta g_dest_ptr+1
 	jsr copy_screen_ram
-	jsr draw_last_strip
 	lda VIC_MEM_CTRL
 	and #$01
 	ora #$20
 	sta VIC_MEM_CTRL
+	lda #0
+	sta showing_text
 	jsr show_screen
+	rts
+
+
+; Shows the board selection screen. If the screen is being shown for the first
+;	time, the color RAM for the line describing the "cancel" action is filled
+;	with black, since board selection cannot be canceled before an initial board
+;	is chosen. prng_seeded is used to determine when the screen is being shown
+;	for the first time, as since the low byte of the seed is populated when
+;	submitting the inital board, the seed is only completely empty once.
+show_new_board_screen:
+	lda #1
+	sta showing_text
+	jsr fill_color_white
+	lda prng_seeded
+	bne @dont_hide_cancel
+	lda #<NEW_BOARD_CANCEL
+	sta color_ptr
+	lda #>NEW_BOARD_CANCEL
+	sta color_ptr+1
+	ldy #39
+	lda #BLACK
+@loop:
+	sta (color_ptr),y
+	dey
+	bpl @loop
+@dont_hide_cancel:
+	lda VIC_MEM_CTRL
+	and #$01
+	ora #$40
+	sta VIC_MEM_CTRL
+	jsr show_screen
+	jsr handle_select_board
+	jsr hide_screen
+	rts
+	
+	
+; Like show_intro_again, this routine performs extra steps that aren't needed
+;	when the screen is shown on startup. This includes popping the return
+;	address from the stack if a new board is chosen, as execution must be
+;	redirected to board initialization instead of the inner game loop.
+show_new_board_again:
+	lda FRAME_COLOR
+	sta current_color
+	lda #BLACK
+	sta FRAME_COLOR
+	jsr hide_left_border
+	jsr hide_sprites
+	jsr hide_screen
+	jsr backup_board_color
+	jsr show_new_board_screen
+	lda scratch+1
+	beq @not_new_board
+	pla
+	pla
+	jmp new_board
+@not_new_board:
+	lda game_over
+	beq @keep_sprites_hidden
+	jsr show_sprites
+@keep_sprites_hidden:
+	jsr show_left_border
+	lda current_color
+	lda current_color
+	sta FRAME_COLOR
+	jsr show_board
+	rts
+
+	
+; Called by show_new_board_screen to handle user input and checking of board
+;	constraints. Stores 1 in scratch+1 if a new board is selected, and stores
+;	0 if the operation is canceled. If called from a game in progress,
+;	show_new_board_again uses this stored value to determine whether to reset
+;	the board.
+handle_select_board:
+	lda current_color
+	pha 
+	lda rows
+	sta scratch
+	lda cols
+	sta scratch+1
+	lda mines
+	sta scratch+2
+	jsr set_max_mines
+await_loop:
+	jsr await_input
+@check_f1:
+	cmp #$85
+	bne @check_f2
+	beq try_inc_rows
+@check_f2:
+	cmp #$89
+	bne @check_f3
+	beq try_dec_rows
+@check_f3:
+	cmp #$86
+	bne @check_f4
+	beq try_inc_cols
+@check_f4:
+	cmp #$8A
+	bne @check_f5
+	beq try_dec_cols
+@check_f5:
+	cmp #$87
+	bne @check_f6
+	beq try_inc_mines
+@check_f6:
+	cmp #$8B
+	bne @check_return
+	beq try_dec_mines
+@check_return:
+	cmp #$0D
+	bne @check_del
+	jmp submit_board
+@check_del:
+	cmp #$14
+	bne await_loop
+	lda prng_seeded
+	beq await_loop
+	jmp cancel_new_board
+	
+	
+; If the row counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary row counter, flush it to screen, and 
+;	recalculate the mine count constraint.
+try_inc_rows:
+	lda scratch
+	cmp #12
+	beq await_loop
+	inc scratch
+	jsr set_row_setting
+	jsr set_max_mines
+	jmp await_loop
+	
+	
+; If the row counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary row counter, flush it to screen, and
+;	recalculate the mine count constraint. Finally, jump to routine that checks
+;	if the current mine counter exceeds the new constraint.
+try_dec_rows:
+	lda scratch
+	cmp #3
+	beq await_loop
+	dec scratch
+	jsr set_row_setting
+	jsr set_max_mines
+	jmp check_max_mines
+	
+	
+; If the column counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary column counter, flush it to screen, and 
+;	recalculate the mine count constraint.
+try_inc_cols:
+	lda scratch+1
+	cmp #20
+	beq await_loop
+	inc scratch+1
+	jsr set_col_setting
+	jsr set_max_mines
+	jmp await_loop
+	
+	
+; If the column counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary column counter, flush it to screen, and
+;	recalculate the mine count constraint. Finally, jump to routine that checks
+;	if the current mine counter exceeds the new constraint.
+try_dec_cols:
+	lda scratch+1
+	cmp #4
+	beq await_loop
+	dec scratch+1
+	jsr set_col_setting
+	jsr set_max_mines
+	jmp check_max_mines
+	
+	
+; If the mine counter is already at its maximum, go back to await_loop.
+;	Else, increment the temporary mine counter and flush it to the screen.
+try_inc_mines:
+	lda scratch+2
+	cmp scratch+3
+	bne @no_jump 
+	jmp await_loop
+@no_jump:
+	inc scratch+2
+	jsr set_mines_setting
+	jmp await_loop
+	
+	
+; If the mine counter is already at its minimum, go back to await_loop.
+;	Else, decrement the temporary mine counter and flush it to the screen.
+try_dec_mines:
+	lda scratch+2
+	cmp #1
+	bne @no_jump 
+	jmp await_loop
+@no_jump:
+	dec scratch+2
+	jsr set_mines_setting
+	jmp await_loop
+	
+	
+; Checks if the current mine counter exceeds the max mines constraint, and if
+;	so, sets the current mine counter to the maximum.
+check_max_mines:
+	lda scratch+2
+	cmp scratch+3
+	beq @not_greater
+	bcc @not_greater
+	lda scratch+3
+	sta scratch+2
+	jsr set_mines_setting
+@not_greater:
+	jmp await_loop
+	
+	
+; Sets the maximum mine count constraint to (rows*cols)-9, based on the current
+;	row and column counters
+set_max_mines:
+	lda #0
+	ldx scratch
+	clc
+@max_mines_loop:
+	adc scratch+1
+	dex
+	bne @max_mines_loop
+	sec
+	sbc #9
+	sta scratch+3
+	rts
+
+
+; Sets the real row, column, and mine count variables to the values stored in
+;	the temporary scratch variables, pops the border color from the stack and
+;	discards it, then stores #1 in scratch+1 to indicate that a new board was
+;	chosen before returning to show_new_board_screen.
+submit_board:
+	lda scratch
+	sta rows
+	lda scratch+1
+	sta cols
+	lda scratch+2
+	sta mines
+	pla
+	lda #1
+	sta scratch+1
+	rts
+	
+	
+; Restores the previously-selected board values to the screen so they will be
+;	ready for the next time the new board screen is shown, then pops the border
+;	color from the stack and restores it to scratch (current_color). Finally,
+;	stores #0 in scratch+1 to indicate that the new board operation was
+;	canceled before returning to show_new_board_screen.
+cancel_new_board:
+	lda rows
+	sta scratch
+	lda cols
+	sta scratch+1
+	lda mines
+	sta scratch+2
+	jsr set_row_setting
+	jsr set_col_setting
+	jsr set_mines_setting
+	pla
+	sta current_color
+	lda #0
+	sta scratch+1
+	rts
+	
+	
+; Flushes the temporary row counter value to screen.
+set_row_setting:
+	lda scratch
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta ROWS_SETTING+1
+	txa
+	ora #$30
+	sta ROWS_SETTING
+	rts
+	
+	
+; Flushes the temporary column counter value to screen.
+set_col_setting:
+	lda scratch+1
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta COLS_SETTING+1
+	txa
+	ora #$30
+	sta COLS_SETTING
+	rts
+
+
+; Flushes the temporary mine counter value to screen.
+set_mines_setting:
+	lda scratch+2
+	ldx #0
+	ldy #0
+@calc_100s:
+	cmp #100
+	bcc @calc_10s
+	iny
+	sec
+	sbc #100
+	bcs @calc_100s
+@calc_10s:
+	cmp #10
+	bcc @store
+	inx
+	sec
+	sbc #10
+	bcs @calc_10s
+@store:
+	ora #$30
+	sta MINES_SETTING+2
+	txa
+	ora #$30
+	sta MINES_SETTING+1
+	tya
+	ora #$30
+	sta MINES_SETTING
 	rts
 	
 
 ; Copies 1K of memory from the location in g_src_ptr to the location in
 ;	g_dest_ptr, performing the task at the address stored in subroutine_ptr
 ;	for each byte.
-	
 copy_screen_inner:
 	ldx #0
 	ldy #0
@@ -832,8 +1314,7 @@ copy_screen_inner:
 	rts
 	
 
-; Convert a PETSCII code to a screen RAM code
-
+; Converts a PETSCII code to a screen RAM code
 convert_screen_code:
 	cmp #$40
 	bcc @no_change
@@ -848,13 +1329,11 @@ convert_screen_code:
 ; Nothing. The purpose of this subroutine is as an empty value in the
 ;	subroutine pointer as an alternative to convert_screen_code when not
 ;	copying text.
-
 no_op:
 	rts
 	
 	
-; Simply copy the bytes using copy_screen_inner -- place no_op in subroutine_ptr
-	
+; Simply copies the bytes using copy_screen_inner (no_op in subroutine_ptr)
 copy_screen_ram:
 	lda #<no_op
 	sta subroutine_ptr
@@ -863,11 +1342,10 @@ copy_screen_ram:
 	jmp copy_screen_inner
 	
 	
-; Load convert_screen_code into subroutine_ptr and call copy_screen_inner. This
-;	is used to copy a text screen into memory. The text is stored as
+; Loads convert_screen_code into subroutine_ptr and calls copy_screen_inner.
+;	This is used to copy a text screen into memory. The text is stored as
 ;	ASCII/PETSCII for the sake of convenience, so the values must be
 ;	converted to screen codes.
-	
 copy_text_screen:
 	lda #<convert_screen_code
 	sta subroutine_ptr
@@ -876,8 +1354,7 @@ copy_text_screen:
 	jmp copy_screen_inner
 	
 
-; Fill color memory with white
-
+; Fills color memory with white
 fill_color_white:
 	lda #<COLOR
 	sta g_dest_ptr
@@ -897,9 +1374,8 @@ fill_color_white:
 	rts
 	
 
-; Copy color RAM into the 1K section used to store a backup of the board colors.
-;	The inverse is performed in show_board.
-	
+; Copyies color RAM into the 1K section used to store a backup of the board
+;	colors. The inverse is performed in show_board.
 backup_board_color:
 	lda #<COLOR
 	sta g_src_ptr
@@ -913,8 +1389,19 @@ backup_board_color:
 	rts
 	
 	
-; Update the status screen with the appropriate number for mines minus flags
+; Initializes the left counter in the status bar to the number of mines on the
+;	board. This execution path is used when starting a new game, bypassing the
+;	count of currently-placed flags that normally occurs.
+init_flags_count:
+	lda mines
+	jmp set_mine_counter
 	
+	
+; Counts the number of flags on the board, then subtracts this value from the
+;	number of mines with the result in the accumulator. If there are more flags
+;	than mines and the result of the subtraction is negative, the accumulator
+;	is negated and #$FF is stored in scratch+1 to tell set_mine_counter that a
+;	negative sign should be displayed.
 set_flags_count:
 	lda #<cells_array
 	sta cells_ptr
@@ -923,7 +1410,7 @@ set_flags_count:
 	ldy #0
 	ldx #0
 @loop:
-	cpy #TOTAL_CELLS
+	cpy total_cells
 	beq @end
 	lda (cells_ptr), y
 	and #$20
@@ -933,34 +1420,82 @@ set_flags_count:
 	iny
 	jmp @loop
 @end:
-	lda #$30
-	sta MINES_LEFT
-	sta MINES_LEFT+1
-	txa
-	eor #$FF
-	clc
-	adc #41
-	bmi @fixed_msg
-@sub10:
-	cmp #10
-	bcc @done
+	stx scratch+1
+	lda mines
 	sec
+	sbc scratch+1
+	bcs @not_negative
+	ldx #$FF
+	stx scratch+1
+	eor #$FF
+	adc #1
+	jmp set_mine_counter
+@not_negative:
+	ldx #0
+	stx scratch+1
+	
+	
+; Sets the left counter in the status bar to the value in the accumulator.
+;	#$FF in scratch+1 indicates that a negative sign should be displayed. If
+;	the accumulator value is greater than 99, three dashes are displayed since
+;	the value does not fit in two digits.
+set_mine_counter:	
+	ldy scratch+1
+	beq @not_out_of_bounds
+	cmp #100
+	bcs @all_dashes
+@not_out_of_bounds:
+	ldx #0
+@calc_100s:
+	cmp #100
+	bcc @store_100s
+	sbc #100
+	inx
+	bne @calc_100s
+@store_100s:
+	ldy scratch+1
+	bpl @store
+	ldx #$2D
+@store:
+	stx scratch
+	ldx #0
+@calc_10s:
+	cmp #10
+	bcc @store_10s
 	sbc #10
-	inc MINES_LEFT
-	jmp @sub10
-@done:
-	adc #$30
-	sta MINES_LEFT+1
-	jmp @return
-@fixed_msg:
-	lda #$3C
-	sta MINES_LEFT
-	lda #$30
-	sta MINES_LEFT+1
-@return:
+	inx
+	bne @calc_10s
+@store_10s:
+	stx scratch+1
+	ora #$30
+	sta mines_left+2
+	lda scratch
+	cmp #$2D
+	beq @negative
+	ora #$30
+@negative:
+	sta mines_left
+	lda scratch+1
+	ora #$30
+	sta mines_left+1
+	jmp @update_screen
+@all_dashes:
+	lda #$2D
+	sta mines_left
+	sta mines_left+1
+	sta mines_left+2
+@update_screen:
+	ldy #0
+	lda mines_left
+	sta (mines_left_ptr),y
+	iny
+	lda mines_left+1
+	sta (mines_left_ptr),y
+	iny
+	lda mines_left+2
+	sta (mines_left_ptr),y
 	rts
-	
-	
+
 
 	
 ;******************************************************************************
@@ -969,8 +1504,10 @@ set_flags_count:
 	
 	
 ; This section of code is run only once, when the game starts for the first
-;	time. The character set and text screens are initialized, and 
-
+;	time. First, hide the screen and set both the background and border to
+;	black. Next, set up the VIC bank to use $4000-$7FFF. This will make the
+;	ROM charset invisible to the VIC, but the standard ASCII characters will be
+;	copied into the custom charset.
 start:
 	jsr hide_screen
 	
@@ -983,12 +1520,10 @@ start:
 	ora #$02
 	sta VIC_BANK_SELECT
 	
-
+	
+; Next, replace address in the default IRQ vector (STOCK_ISR, defined above) 
+;	with the address of the ISR extension, which jumps to STOCK_ISR at the end.
 init_interrupt:
-	lda IRQ_VECTOR
-	sta interrupt_service_prev
-	lda IRQ_VECTOR+1
-	sta interrupt_service_prev+1
 	sei
 	lda #<interrupt_service_extension
 	sta IRQ_VECTOR
@@ -997,9 +1532,8 @@ init_interrupt:
 	cli
 	
 	
-; Initialize SID chip voice 3 -- the output of this voice will be used to
-;	generate pseudorandom numbers for use in placing mines on the board.
-
+; Initializes SID chip voice 3 -- the output of this voice will be used to seed
+;	the pseudorandom number generator for use in placing mines on the board.
 init_SID_random:
 	lda #$FF
 	sta SID_FREQ_3_LOW
@@ -1008,6 +1542,8 @@ init_SID_random:
 	sta SID_CTRL_3
 	
 
+; Copies the ASCII characters out of ROM into their respective slots in the
+;	custom charset.
 init_charset:
 copy_text_chars:
 	lda #<CHAR_ROM_START
@@ -1018,15 +1554,12 @@ copy_text_chars:
 	sta g_dest_ptr
 	lda #>CHAR_CUSTOM_SYMBS
 	sta g_dest_ptr+1
-	
 	sei
 	lda $01
 	and #$FB
 	sta $01
-	
 	ldx #0
 	ldy #0
-		
 @loop:
 	lda (g_src_ptr), y
 	sta (g_dest_ptr), y
@@ -1037,13 +1570,14 @@ copy_text_chars:
 	inx
 	cpx #2
 	bne @loop
-	
 	lda $01
 	ora #$04
 	sta $01
 	cli
 	
-	
+
+; Copies custom graphics characters from the data section at the end of this
+;	program into the custom charset.
 copy_graphics_chars:
 	lda #<custom_chars
 	sta g_src_ptr
@@ -1053,17 +1587,15 @@ copy_graphics_chars:
 	sta g_dest_ptr
 	lda #>CHAR_CUSTOM_GRAPH
 	sta g_dest_ptr+1
-	
 	ldy #0	
 @loop1:
 	lda (g_src_ptr), y
 	sta (g_dest_ptr), y
 	iny
 	bne @loop1
-	
 	inc g_src_ptr+1
 	inc g_dest_ptr+1
-	ldy #97
+	ldy #103
 @loop2:
 	lda (g_src_ptr), y
 	sta (g_dest_ptr), y
@@ -1071,6 +1603,10 @@ copy_graphics_chars:
 	bpl @loop2
 
 
+; Loads the text of the intro/splash screen into its memory location. As with
+;	all other text screens used in this program, the screen will be displayed
+;	by pointing the VIC at the appropriate block of memory, with the screen
+;	memory already populated.
 load_intro_screen:
 	lda #<intro_screen
 	sta g_src_ptr
@@ -1082,7 +1618,8 @@ load_intro_screen:
 	sta g_dest_ptr+1
 	jsr copy_text_screen
 
-	
+
+; Loads the first screen of detailed instructions into its memory location.
 load_details_one:
 	lda #<details_one
 	sta g_src_ptr
@@ -1095,6 +1632,7 @@ load_details_one:
 	jsr copy_text_screen
 	
 	
+; Loads the second screen of detailed instructions into its memory location.
 load_details_two:
 	lda #<details_two
 	sta g_src_ptr
@@ -1106,7 +1644,8 @@ load_details_two:
 	sta g_dest_ptr+1
 	jsr copy_text_screen
 	
-	
+
+; Loads the third screen of detailed instructions into its memory location.
 load_details_three:
 	lda #<details_three
 	sta g_src_ptr
@@ -1119,35 +1658,25 @@ load_details_three:
 	jsr copy_text_screen
 	
 	
-load_status:
-	lda #<status_screen
+; Loads the new board selection screen into its memory location. The default
+;	counter values are pre-baked into the data, and any changes are left in
+;	place once they're made.
+load_new_board:
+	lda #<new_board_screen
 	sta g_src_ptr
-	lda #>status_screen
+	lda #>new_board_screen
 	sta g_src_ptr+1
-	lda #<SCREEN_GAMESTATS
+	lda #<SCREEN_NEW_BOARD
 	sta g_dest_ptr
-	lda #>SCREEN_GAMESTATS
+	lda #>SCREEN_NEW_BOARD
 	sta g_dest_ptr+1
 	jsr copy_text_screen
-	
-
-last_strip_chars:
-	ldx #0
-@loop:
-	cpx #40
-	beq @end
-	lda #$42
-	sta SCREEN_BOARD+960, x
-	inx
-	jmp @loop
-@end:
-
 
 	
-; Load the two sprites, always displayed together in the same location, from
-;	their definitions in the graphics section into screen memory, and
-;	set the relevant registers to display these sprites.
-	
+; Load seven sprites (two for cursor, always displayed together in the same
+;	location, and five for a board border) from their definitions in the 
+;	graphics section into screen memory, and sets the relevant registers to 
+;	display these sprites.
 init_sprites:
 	ldx #0	
 @loop:
@@ -1157,27 +1686,304 @@ init_sprites:
 	sta INNER_SPRITE_LOCATION, x
 	lda sprite_outer, x
 	sta OUTER_SPRITE_LOCATION, x
+	lda sprite_border, x
+	sta BORDER_SPRITE_LOCATION, x
 	inx
 	jmp @loop
 @end:
-	lda #16
-	sta INNER_SPRITE_POINTER
-	lda #17
-	sta OUTER_SPRITE_POINTER
-	
+	ldx #16
+	stx INNER_SPRITE_POINTER
+	inx
+	stx OUTER_SPRITE_POINTER
+	inx
+	stx BORDER_SPRITE_0_PTR
+	stx BORDER_SPRITE_1_PTR
+	stx BORDER_SPRITE_2_PTR
+	stx BORDER_SPRITE_3_PTR
+	stx BORDER_SPRITE_4_PTR
 	lda #DARK_RED
 	sta INNER_SPRITE_COLOR
 	lda #WHITE
 	sta OUTER_SPRITE_COLOR
+	lda #BLACK
+	sta BORDER_SPRITE_0_COLOR
+	sta BORDER_SPRITE_1_COLOR
+	sta BORDER_SPRITE_2_COLOR
+	sta BORDER_SPRITE_3_COLOR
+	sta BORDER_SPRITE_4_COLOR
+	lda #24
+	sta BORDER_SPRITE_0_X
+	sta BORDER_SPRITE_1_X
+	sta BORDER_SPRITE_2_X
+	sta BORDER_SPRITE_3_X
+	sta BORDER_SPRITE_4_X
+	lda #$7C ;Border sprites are doubled vertically (42px)
+	sta SPRITE_EXPAND_Y
 	
 	
+; Shows the intro/splash screen. As soon as it's dismissed, initial default
+;	values for rows, columns, and mines are loaded into their respective
+;	zeropage variables before the board selection screen is shown for the first
+;	time. This initial intro screen has the "cancel" option hidden, and
+;	pressing DEL does nothing.
 	jsr show_intro_screen
+	lda #12
+	sta rows
+	lda #20
+	sta cols
+	lda #40
+	sta mines
+	jsr show_new_board_screen
+
+
+; The low byte of the PRNG seed is populated from the SID noise output as soon
+;	as the initial board selection screen is dismissed. After this, any 
+;	subsequent call to show_new_board_screen will have the "cancel" operation
+;	enabled.
+seed_prng_low:
+	lda NOISE
+	beq seed_prng_low
+	sta rand_seed
+	lda #1
+	sta prng_seeded
+
+
+; ******************************************************************************
+; * Outermost Game Loop - New Board                                            *
+; ******************************************************************************
+
+; This code is run every time the board size / mine count is changed. execution
+;	flows directly from here into the mid-outer game loop.
+
+; ------------------------------------------------
+
+
+; First, the board_start and color_start pointers are calculated to point to the
+;	top-left character of the top-left cell in screen and color memory.
+new_board:
+	lda #<SCREEN_BOARD
+	sta board_start
+	lda #>SCREEN_BOARD
+	sta board_start+1
+	lda #<COLOR
+	sta color_start
+	lda #>COLOR
+	sta color_start+1
+	lda #40
+	sta scratch
+	lda #0
+	sta scratch+1
+	lda #MAX_COLS
+	sec
+	sbc cols
+	tay
+	lda #MAX_ROWS
+	sec
+	sbc rows
+	tax
+@loop:
+	beq @after_loop
+	lda scratch
+	clc
+	adc #40
+	sta scratch
+	bcc @skip0
+	inc scratch+1
+@skip0:
+	dex
+	jmp @loop
+@after_loop:
+	tya
+	clc
+	adc scratch
+	sta scratch
+	bcc @skip1
+	inc scratch+1
+@skip1:
+	lda board_start
+	clc
+	adc scratch
+	sta board_start
+	lda board_start+1
+	adc scratch+1
+	sta board_start+1
+	lda color_start
+	clc
+	adc scratch
+	sta color_start
+	lda color_start+1
+	adc scratch+1
+	sta color_start+1
+@skip3:
+
+
+; Next, the pointers to the left digit of the mine/flag counter and clock are
+;	calculated based on the board_start pointer.
+status_pointers:
+	lda board_start
+	sec
+	sbc #40
+	sta mines_left_ptr
+	lda board_start+1
+	sbc #0
+	sta mines_left_ptr+1
+	lda cols
+	asl a
+	sta scratch
+	dec scratch
+	dec scratch
+	dec scratch
+	lda mines_left_ptr
+	clc
+	adc scratch
+	sta seconds_clock_ptr
+	lda mines_left_ptr+1
+	adc #0
+	sta seconds_clock_ptr+1
+	
+	
+; total_cells is initialized to rows*cols
+count_cells:
+	ldx rows
+	lda #0
+	clc
+@loop:
+	adc cols
+	dex
+	bne @loop
+	sta total_cells
+	
+	
+; The rand_range_x and rand_range_y variables are set to the highest byte b for
+;	which (b % rows) and (b % cols) respectively is equal to 0.
+setup_rand_ranges:
+	lda #0
+	clc
+@y_loop:
+	adc rows
+	bcc @y_loop
+	sbc rows
+	sta rand_range_y
+	lda #0
+	clc
+@x_loop:
+	adc cols
+	bcc @x_loop
+	sbc cols
+	sta rand_range_x
+	
+	
+; The entire screen is filled with full-block graphics characters. The board
+;	and status bar will eventually be overwritten, leaving only the border.
+init_border_chars:
+	lda #<SCREEN_BOARD
+	sta g_dest_ptr
+	lda #>SCREEN_BOARD
+	sta g_dest_ptr+1
+	ldx #0
+	ldy #0
+	lda #$40
+@loop:
+	sta (g_dest_ptr), y
+	iny
+	bne @loop
+	inc g_dest_ptr+1
+	inx
+	cpx #3
+	bne @loop
+@loop2:
+	sta (g_dest_ptr),y
+	iny
+	cpy #$E8
+	bne @loop2
 	
 
-; ******************************************************************************
-; * Outer Game Loop                                                            *
-; ******************************************************************************
+; Each board cell graphic, made up of four custom characters, has a 1-pixel
+;	black border on its bottom and right edges. This creates the grid lines on
+;	the board, as well as a border along the right and bottom edges of the board
+;	as a whole. The top border of the board is supplied by the status bar. This
+;	leaves only the left border remaining to be drawn. 
+;
+; If the board is not the maximum possible width, then the border immediately to
+;	the left of the board is made of characters, and a left border can be 
+;	created by substituting the full-block characters immediately to the left of
+;	the board and status bar with custom characters that create a 1-pixel
+;	vertical black line, mirroring the line on the right side created by the
+;	board graphics.
+left_border:
+	lda cols
+	cmp #MAX_COLS
+	beq use_sprites
+	lda mines_left_ptr
+	sec
+	sbc #1
+	sta g_dest_ptr
+	lda mines_left_ptr+1
+	sbc #0
+	sta g_dest_ptr+1
+	lda rows
+	asl a
+	tax
+	ldy #0
+@loop:
+	lda #$6C
+	sta (g_dest_ptr),y
+	jsr g_dest_ptr_down
+	dex
+	bpl @loop
+	jmp new_game
+	
+	
+; If the board is the maximum possible width, then the border immediately to the
+;	left of the board is the solid-color frame drawn by the VIC, with no screen
+;	real estate remaining on which to draw a border. Instead, sprites are used.
+;	These sprites overlap the first column of pixels in the leftmost column of
+;	the board, but this slight obstruction is less jarring than a missing
+;	border.
+use_sprites:
+	lda #58
+	sta BORDER_SPRITE_0_Y
+	sta BORDER_SPRITE_1_Y
+	sta BORDER_SPRITE_3_Y
+	lda #$85
+	sta BORDER_SPRITE_2_Y
+	lda #$CF
+	sta BORDER_SPRITE_4_Y
+	lda #MAX_ROWS
+	sec
+	sbc rows
+	tax
+@init_ypos_loop:
+	beq @check_inner_sprites
+	lda BORDER_SPRITE_0_Y
+	clc
+	adc #8
+	sta BORDER_SPRITE_0_Y
+	sta BORDER_SPRITE_1_Y
+	sta BORDER_SPRITE_3_Y
+	lda BORDER_SPRITE_4_Y
+	sec
+	sbc #8
+	sta BORDER_SPRITE_4_Y
+	dex
+	jmp @init_ypos_loop
+@check_inner_sprites:
+	lda rows
+	cmp #8
+	bcc @done
+	lda #$5F
+	sta BORDER_SPRITE_1_Y
+	lda BORDER_SPRITE_4_Y
+	sec
+	sbc #$26
+	sta BORDER_SPRITE_3_Y
+@done:
+	jsr show_left_border
 
+
+; ******************************************************************************
+; * Mid-Outer Game Loop  - New Game                                            *
+; ******************************************************************************
 
 ; This code is run every time a new game is started. Game variables are 
 ;	initialized, the last row is drawn in frame color, and the cursor
@@ -1187,12 +1993,19 @@ init_sprites:
 ; ------------------------------------------------
 
 
-; Initialize variables
-	
+; First, initial cursor coordinates are calculated for the current board size:
+;	The center cell for an odd dimension, or the cell left of / above the center
+;	line for an even dimesion. Next, the stack-queue and game timer are reset.
 new_game:
-	lda #5
+	ldx rows
+	dex
+	txa
+	lsr a
 	sta cursor_y
-	lda #9
+	ldx cols
+	dex
+	txa
+	lsr a
 	sta cursor_x
 	lda #2
 	sta game_over
@@ -1201,76 +2014,117 @@ new_game:
 	lda #>stack_queue
 	sta stack_queue_ptr+1
 	lda #$30
-	sta SECONDS_CLOCK
-	sta SECONDS_CLOCK+1
-	sta SECONDS_CLOCK+2
-	
-
-; Initialize the board backup with the color of an unrevealed cell, as this
-;	backup will be loaded by draw_board
-
-	lda #<BOARD_COLOR_BCKUP
-	sta g_dest_ptr
-	lda #>BOARD_COLOR_BCKUP
-	sta g_dest_ptr+1
-	ldx #0
 	ldy #0
-@loop:
-	lda #LIGHT_GRAY
-	sta (g_dest_ptr), y
-	iny
-	bne @loop
-	inc g_dest_ptr+1
-	inx
-	cpx #4
-	bne @loop
+	sta seconds_clock
+	sta seconds_clock+1
+	sta seconds_clock+2
 	
-
-; Initialize the board with blank cells. As is explained in the cell array
-;	definition, the byte $10 represents a non-mine, unflagged, unrevealed,
-;	updated cell with no adjacent mines.
-
+	
+; The board is initialized with blank cells. As is explained in the cell array
+;	definition, the byte $10 represents a non-mine, unflagged, unrevealed cell
+;	with no adjacent mines that needs to be updated on the screen.
 initialize_cells:
 	ldx #0
 @loop:
-	cpx #TOTAL_CELLS
+	cpx #MAX_CELLS
 	beq @end
 	lda #$10
 	sta cells_array,x
 	inx
 	jmp @loop
 @end:
+
+
+; At this point, the board can be drawn into screen memory.
 	jsr draw_board
 
 
-; Draw 25th row in frame color
-
+; Next, the status bar is drawn. Its screen memory is filled with yellow spaces
+;	(which will show as the black background due to lacking foreground pixels),
+;	then the numeric displays are drawn based on the values in their respective
+;	zeropage variables.
+draw_status_bar:
+	lda mines_left_ptr
+	sta g_dest_ptr
+	lda mines_left_ptr+1
+	sta g_dest_ptr+1
+	lda color_start
+	sec
+	sbc #40
+	sta color_ptr
+	lda color_start+1
+	sbc #0
+	sta color_ptr+1
+	lda cols
+	asl a
+	tay
+	dey
+@loop:
+	lda #YELLOW
+	sta (color_ptr),y
+	lda #$20
+	sta (g_dest_ptr),y
+	dey
+	bpl @loop
+	ldy #0
+	lda seconds_clock
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+1
+	sta (seconds_clock_ptr),y
+	iny
+	lda seconds_clock+2
+	sta (seconds_clock_ptr),y
+	jsr set_flags_count
 	lda #DARK_GRAY
 	sta current_color
-	jsr draw_last_strip
+	jsr draw_border
+	jsr backup_board_color
 
 
-; Position the sprites according to starting position and set them active.
-;	X starting position 167 = 23 for col 0 + 9x16 for col 9
-;	Y starting position 129 = 49 for col 0 + 5x15 for row 5
-
-pos_sprites:	
-	lda #167
+; The cursor sprites are then positioned to align with the board coordinates
+;	determined earlier.
+pos_sprites:
+	lda #MAX_COLS
+	sec
+	sbc cols
+	asl a
+	asl a
+	asl a
+	adc #22
+	ldx cursor_x
+	clc
+@loop_cols:
+	beq @after_cols
+	adc #16
+	dex
+	bcc @loop_cols
+@after_cols:
 	sta INNER_SPRITE_X
 	sta OUTER_SPRITE_X
-	
-	lda #129
+	lda #MAX_ROWS
+	sec
+	sbc rows
+	asl a
+	asl a
+	asl a
+	adc #56
+	ldy cursor_y
+	clc
+@loop_rows:
+	beq @after_rows
+	adc #16
+	dey
+	bcc @loop_rows
+@after_rows:
 	sta INNER_SPRITE_Y
 	sta OUTER_SPRITE_Y
-	
 	lda #0
 	sta SPRITES_X_MSB
-
 	jsr show_sprites
 
 	
-; Set the frame color to dark gray and show the board.
-
+; Finally, the screen border is turned dark gray before the board is displayed.
 	lda #DARK_GRAY
 	sta FRAME_COLOR
 	jsr show_board
@@ -1281,14 +2135,18 @@ pos_sprites:
 ; * Inner Game Loop                                                            *
 ; ******************************************************************************
 
-
 ; This code runs continuously until a new game is started when the player
 ;	presses the N key. Consists of this single get_input routine, which
 ;	jumps to other routines depending on the player's selection. Game logic
 ;	itself is defined in a later section.
-	
+
+; ------------------------------------------------
+
+
+; Main loop routine. Checks for user input and jumps to various Routines
+;	depending on the desired operation.
 get_input:
-	jsr CHROUT
+	jsr GETIN
 	tax
 @check_n:
 	cmp #$4E
@@ -1306,14 +2164,14 @@ get_input:
 @check_howto:
 	tax
 	cmp #$48
-	bne @check_status
+	bne @check_new_board
 	jsr show_howto_screen
 	jmp get_input
-@check_status:
+@check_new_board:
 	tax
-	cmp #$47
+	cmp #$42
 	bne @check_game_over
-	jsr show_status_screen
+	jsr show_new_board_again
 	jmp get_input
 @check_game_over:
 	lda game_over
@@ -1322,25 +2180,37 @@ get_input:
 @check_w:
 	txa
 	cmp #$57
+	beq @up
+	cmp #$91
 	bne @check_a
+@up:
 	jsr cursor_up
 	jmp get_input
 @check_a:
 	txa
 	cmp #$41
+	beq @left
+	cmp #$9D
 	bne @check_s
+@left:
 	jsr cursor_left
 	jmp get_input
 @check_s:
 	txa
 	cmp #$53
+	beq @down
+	cmp #$11
 	bne @check_d
+@down:
 	jsr cursor_down
 	jmp get_input
 @check_d:
 	txa
 	cmp #$44
+	beq @right
+	cmp #$1D
 	bne @check_e
+@right:
 	jsr cursor_right
 	jmp get_input
 @check_e:
@@ -1362,18 +2232,18 @@ get_input:
 	lda #1
 	sta game_over
 	jsr initialize_mines
-	lda #IRQ_PER_SECOND
+	lda #60
 	sta interrupts_clock
 @after_first_click:
 	jsr left_click_cell
 @to_get_input:
 	jmp get_input
 	
+	
 
 ; ******************************************************************************
 ; * Game Logic                                                                 *
 ; ******************************************************************************
-
 
 ; These routines manipulate the board and game state according to the operation
 ;	the player has selected.
@@ -1393,10 +2263,9 @@ get_input:
 ;	one click.
 
 
-; First, set up the subroutine pointer with the routine that will be used in
-;	the last step of the loop to increment adjacent mine counts of cells
-;	adjacent to each mine.
-
+; First, the subroutine pointer is set to the routine that will be used in the
+;	last step of the loop to increment adjacent mine counts of cells adjacent
+;	to each mine.
 initialize_mines:
 	lda #<inc_mine_count
 	sta subroutine_ptr
@@ -1404,43 +2273,54 @@ initialize_mines:
 	sta subroutine_ptr+1
 	
 
-; Initialize mines_placed counter before the main loop.
-
+; mines_placed is initialized to the current board's mine count and is
+;	decremented with each successful mine placement.
 randomize_board:
-	lda #MINES
+	lda mines
 	sta mines_placed
 	
 	
+; If this is the first game played since loading the program, the high byte of
+;	the PRNG seed is populated here. The low byte was seeded when the user
+;	selected the initial board size. Since the low byte is guaranteed to be
+;	nonzero already, no such check occurs here.
+get_randoms:
+	lda prng_seeded
+	bmi get_rand_x
+	lda NOISE
+	sta rand_seed+1
+	lda #129
+	sta prng_seeded
+	
+
 ; For each coordinate axis, a pseudorandom byte is generated. This byte is then
 ;	decremented by the range of the axis until it is small enough to be a
 ;	valid coordinate. In order to ensure that all coordinates occur with
 ;	the same frequency (assuming equal frequency of pseudorandom bytes),
 ;	the random byte is first compared to the greatest number modulo
-;	TOTAL_CELLS smaller than 256, and if it is greater than or equal to
+;	total_cells smaller than 256, and if it is greater than or equal to
 ;	this value, a new random byte is generated.
-	
-get_randoms:
 get_rand_x:
-	lda RANDOM
-	cmp #((256/X_RANGE)*X_RANGE)
+	jsr get_random_byte
+	cmp rand_range_x
 	bcs get_rand_x
 @loop:
-	cmp #X_RANGE
+	cmp cols
 	bcc @end
 	sec
-	sbc #X_RANGE
+	sbc cols
 	jmp @loop
 @end:
 	tax
 get_rand_y:
-	lda RANDOM
-	cmp #((256/Y_RANGE)*Y_RANGE)
+	jsr get_random_byte
+	cmp rand_range_y
 	bcs get_rand_y
 @loop:
-	cmp #Y_RANGE
+	cmp rows
 	bcc @end
 	sec
-	sbc #Y_RANGE
+	sbc rows
 	jmp @loop
 @end:
 	tay
@@ -1449,7 +2329,6 @@ get_rand_y:
 ; Next, the random coordinates are compared to the cursor coordinates. If the
 ;	random coordinate pair falls inside the 3x3 area centered on the cursor,
 ;	a new random coordinate pair is generated.
-	
 check_cursor:
 check_x:
 	inx
@@ -1481,7 +2360,6 @@ go_on:
 ;	the random coordinates stored in the x and y registers instead of the
 ;	cursor values. When execution reaches the end, the cells array pointer
 ;	will be set to the randomly-generated position.
-
 convert_addr:
 convert_y:
 	lda #<cells_array
@@ -1510,8 +2388,8 @@ convert_x:
 	beq @end
 	jmp @loop
 @end:
-	
-		
+
+
 ; Finally, this routine checks if the random position is already a mine. If it
 ;	is, a new random position is generated. If it is not, the cell is set to
 ;	a mine, the number of adjacent mines is set to zero, the variable
@@ -1520,7 +2398,6 @@ convert_x:
 ;	subroutine pointer to increment the adjacent mine counts of the cells
 ;	adjacent to the new mine. If all mines have been placed, board
 ;	initialiation is finished.
-	
 check_mine:
 	ldy #0
 	lda (cells_ptr),y
@@ -1540,9 +2417,8 @@ check_mine:
 	rts
 	
 
-; Called from for_all_surrounding. If the cell is not a mine, increment its
-;	count of adjacent mines. If it is a mine, do nothing.
-	
+; Called from for_all_surrounding. If the cell is not a mine, its count of
+;	adjacent mines is incremented. If it is a mine, do nothing.
 inc_mine_count:
 	lda (cells_ptr), y
 	and #$80
@@ -1559,7 +2435,6 @@ inc_mine_count:
 
 ; ************** Utility Routines ***************
 
-
 ; These are either called from the inner game loop (check_state), or used in
 ;	the left-click and/or right-click routines for a purpose unrelated to
 ;	the main click operation itself. They are defined here for the sake of
@@ -1567,8 +2442,8 @@ inc_mine_count:
 ;	operations.
 
 
-; Checks for a win or loss, and updates the frame color (and 25th bitmap row)
-;	accordingly: red for loss, green for win.
+; Checks for a win or loss, and updates the frame color and border accordingly:
+;	red for loss, green for win.
 ; When checking for a win, one of the zeropage scratch variables is used to
 ;	count flagged cells. Every cell is checked, and if it is flagged, this
 ;	counter is incremented. If any unflagged, unrevealed cell is found, 
@@ -1577,14 +2452,16 @@ inc_mine_count:
 ;	is compared to the number of mines. If they are equal, the game is won.
 ;	The game_over variable is set accordingly, the cursor is hidden, and
 ;	the frame is changed to green.
-
+; No additional checking for a loss is needed here, as the game_over variable is
+;	set by the left-click operation via reveal_mines_flags. If this variable is 
+;	set to a loss state, the border is turned red.
 check_state:
 	lda game_over
 	bne not_loss
 	lda #DARK_RED
 	sta FRAME_COLOR
 	sta current_color
-	jsr draw_last_strip
+	jsr draw_border
 	rts
 not_loss:
 	lda #0
@@ -1595,7 +2472,7 @@ not_loss:
 	sta cells_ptr+1
 	ldy #0
 @loop:
-	cpy #(TOTAL_CELLS)
+	cpy total_cells
 	beq @end
 	lda (cells_ptr), y
 	and #$20
@@ -1611,7 +2488,7 @@ not_loss:
 	jmp @loop
 @end:
 	lda num_flags
-	cmp #MINES
+	cmp mines
 	bne @return
 	lda #0
 	sta game_over
@@ -1619,7 +2496,7 @@ not_loss:
 	lda #GREEN
 	sta FRAME_COLOR
 	sta current_color
-	jsr draw_last_strip
+	jsr draw_border
 @return:
 	rts
 
@@ -1627,7 +2504,6 @@ not_loss:
 ; Sets the cells array pointer to the location indicated by the cursor. Used
 ;	when "left-clicking" or "right-clicking" a cell (spacebar and E key
 ;	respectively).	
-
 set_cells_ptr_to_cursor:
 	lda #<cells_array
 	sta cells_ptr
@@ -1659,7 +2535,6 @@ set_cells_ptr_to_cursor:
 ; This routine is called when a mine is clicked and the game is lost. All mines
 ;	and flags are set to revealed, and the game_over flag is set to 0 for
 ;	game over.
-	
 reveal_mines_flags:
 	jsr hide_sprites
 	lda #0
@@ -1673,7 +2548,7 @@ reveal_mines_flags:
 	lda #>cells_array
 	sta cells_ptr+1
 @loop:
-	cpy #TOTAL_CELLS
+	cpy total_cells
 	beq @end
 	lda (cells_ptr), y
 	and #$A0
@@ -1690,12 +2565,10 @@ reveal_mines_flags:
 
 ; ********* Left-Click and Right-Click **********
 
-
 ; Both the left-click and right-click routines will draw the board and check the
 ;	game state if and only if the board has been udpated.
 
 
-; ------------------------------------------------
 ; The left-click routine is complicated by the fact that when an unflagged,
 ;	unrevealed cell with no adjacent mines is clicked, all surrounding
 ;	unflagged cells must be programmatically clicked, which can in turn
@@ -1709,7 +2582,6 @@ reveal_mines_flags:
 ;	abstracting the task of looping through all adjacent cells to a
 ;	subroutine with indirect jumps to the relevant task -- the additional
 ;	subroutine call made stack overflows occur with significant frequency.
-
 ; The solution is to use a separate structure from the 6502 stack with enough
 ;	memory to store all necessary information in the (astronomically 
 ;	unlikely) worst-case scenario. In this code, the structure is called a
@@ -1719,7 +2591,6 @@ reveal_mines_flags:
 ;	example, the first cell's top-left neighbor will be the first cell
 ;	added to the stack-queue, but of the first cell's neighbors, it will be
 ;	the last to be processed.
-
 ; Due to this complication, the entire left-click routine revolves around the
 ;	use of this stack-queue. First, the routine checks if a cell is already
 ;	revealed or is a mine, which are handled by separate code incompatible
@@ -1737,7 +2608,6 @@ reveal_mines_flags:
 ;	reveal_put_valid_cell loaded into the subroutine pointer. After this is
 ;	complete, execution jumps back to the start of the chain-click loop, and
 ;	this loop continues executing until the stack-queue is empty.
-
 left_click_cell:
 	jsr set_cells_ptr_to_cursor
 	ldy #0
@@ -1779,7 +2649,6 @@ click_adjacent_cells:
 ;	If these checks all pass, the cell is set to revealed. Next, the number
 ;	of adjacent mines is checked. If it is zero, the cell is added to the
 ;	stack-queue, and will later be chain-clicked.
-
 reveal_put_valid_cell:
 @check_revealed:
 	ldy #0
@@ -1824,7 +2693,6 @@ reveal_put_valid_cell:
 ;	instead of in left_click_cell in order to bypass the revealed check in
 ;	reveal_put_valid_cell, as the initial cell being expanded will already
 ;	be revealed.
-
 click_surrounding:
 	lda #0
 	sta num_flags
@@ -1848,6 +2716,7 @@ click_surrounding:
 	rts
 	
 	
+; Called from for_all_surrounding via the subroutine pointer.
 check_flags_surrounding:
 	ldy #0
 	lda (cells_ptr), y
@@ -1857,10 +2726,9 @@ check_flags_surrounding:
 @end:
 	rts
 	
-; ------------------------------------------------
+	
 ; "Right-clicks" a cell, flagging any unflagged unrevealed cell and unflagging
 ;	any flagged unrevealed cell. Revealed cells are unaffected. 
-
 right_click_cell:
 	jsr set_cells_ptr_to_cursor
 	ldy #0
@@ -1887,38 +2755,38 @@ right_click_cell:
 	jsr draw_board
 	jsr check_state
 @return:
+	jsr set_flags_count
 	rts
 	
+
 
 ; ******************************************************************************
 ; * Graphics Routines                                                          *
 ; ******************************************************************************
 	
-	
 ; These routines are used to draw the board in screen memory according to the
 ;	state of each cell.
 	
 
-; This routine draws the board in bitmap memory, only updating cells with the
-;	update bit set for the sake of efficiency. This routine itself is mostly
+; This routine draws the board in text screen memory, only updating cells with 
+;	the update bit set for the sake of efficiency. This routine itself is mostly
 ;	pointer manipulation -- The first part executes once and initializes all
 ;	pointers and variables used. The main loop simply loads a byte from the
 ;	cells array, clears the update bit, and calls the draw_board_cell
 ;	subroutine. The code in @advance sets up the pointers for the next
 ;	cell.
-	
 draw_board:
 	lda #<cells_array
 	sta cells_ptr
 	lda #>cells_array
 	sta cells_ptr+1
-	lda #<COLOR
+	lda color_start
 	sta color_ptr
-	lda #>COLOR
+	lda color_start+1
 	sta color_ptr+1
-	lda #<SCREEN_BOARD
+	lda board_start
 	sta g_dest_ptr
-	lda #>SCREEN_BOARD
+	lda board_start+1
 	sta g_dest_ptr+1
 	lda #0
 	sta current_line
@@ -1937,24 +2805,23 @@ draw_board:
 	jsr g_dest_ptr_right
 	inc current_col
 	lda current_col
-	cmp #X_RANGE
+	cmp cols
 	bne @loop
 	lda #0
 	sta current_col
 	inc current_line
 	lda current_line
-	cmp #Y_RANGE
+	cmp rows
 	beq @end
-	jsr g_dest_ptr_down
-	jsr color_ptr_down
+	jsr g_dest_ptr_newline
+	jsr color_ptr_newline
 	jmp @loop
 @end:
 	rts
 	
 
 ; Draws one board cell, using the pointers and variables set above. Each board
-;	cell consists of four separate graphics cells.
-	
+;	cell consists of four separate custom graphics characters.
 draw_board_cell:
 	ldy #0
 	lda (cells_ptr), y
@@ -1980,9 +2847,8 @@ draw_board_cell:
 	rts
 	
 	
-; Draws one individual 8x8 graphics cell, using the pointers and variables set
+; Draws one individual custom character, using the pointers and variables set
 ;	above.
-	
 draw_one_graphics_cell:
 	lda current_color
 	sta (color_ptr), y
@@ -1993,7 +2859,6 @@ draw_one_graphics_cell:
 	
 ; Sets the graphics pointer and color variable depending on what type of cell
 ;	needs to be displayed.
-	
 identify_cell:
 	and #$20
 	bne @flagged
@@ -2146,13 +3011,14 @@ identify_cell:
 	rts
 	
 	
+	
 ; ******************************************************************************
 ; * Graphics                                                                   *
 ; ******************************************************************************
 
 	
 ; Data used for graphics -- Intro/instructions screen text, sprite data, and the
-;	four bitmap cells that make up each cell graphic.
+;	custom characters that make up the board cells.
 
 ; ------------------------------------------------
 	
@@ -2162,9 +3028,9 @@ intro_screen:
 .byte "    ", $67, $66, "    for the commodore 64"
 .byte "    ", $67, $66, "    "
 .byte "                                        "
-.byte "    written in 2022 by kai sandstrom    "
+.byte "       2022-2026 by kai sandstrom       "
 .byte "  programmed entirely in 6502 assembly  "
-.byte "                                        "
+.byte "              0% vibecoded              "
 .byte "                                        "
 .byte "               controls:                "
 .byte "                                        "
@@ -2174,11 +3040,11 @@ intro_screen:
 .byte "                                        "
 .byte "e:     flag/unflag mine                 "
 .byte "                                        "
-.byte "n:     start new game                   "
+.byte "n:     start new game on same board     "
+.byte "                                        "
+.byte "b:     change board size / mine count   "
 .byte "                                        "
 .byte "h:     how to play/detailed instructions"
-.byte "                                        "
-.byte "g:     show game status screen          "
 .byte "                                        "
 .byte "i:     show this screen again           "
 .byte "                                        "
@@ -2213,7 +3079,6 @@ details_one:
 .byte "      press any key to continue.        "
 
 details_two:
-
 .byte "your first reveal operation is always   "
 .byte "guaranteed to reveal more than one cell:"
 .byte "no mines will be placed adjacent to the "
@@ -2241,59 +3106,58 @@ details_two:
 .byte "      press any key to continue.        "
 
 details_three:
-.byte "                                        "
 .byte "if the adjacent flags were placed       "
 .byte "incorrectly and a mine is revealed by   "
 .byte "this operation, the game is lost.       "
 .byte "                                        "
-.byte "press g to show the game status screen. "
+.byte "the status bar above the board contains "
+.byte "two counters.                           "
 .byte "                                        "
-.byte "the ", $22, "mines minus flags", $22 
-.byte " field displays  "
-.byte "the number of flags on the field        "
-.byte "subtracted from the total number of     "
-.byte "mines displayed on the previous line.   "
-.byte "when all flags are placed correctly,    "
-.byte "this number represents the number of    "
-.byte "unflagged mines remaining on the board. "
+.byte "the left counter displays the number of "
+.byte "flags on the field subtracted from the  "
+.byte "total number of mines chosen for the    "
+.byte "game. when all flags are placed         " 
+.byte "correctly, this number represents the   "
+.byte "number of unflagged mines remaining on  "
+.byte "the board.                              "
 .byte "                                        "
-.byte "the timer is activated when the first   "
-.byte "clear operation is performed. it freezes"
-.byte "when a game is won or lost, and is reset"
-.byte "to zero when the n key is pressed. keep "
-.byte "track of your shortest times and compete"
-.byte "for the fastest win!                    "
-.byte "                                        "
+.byte "the right counter is a timer, activated "
+.byte "when the first clear operation is       "
+.byte "performed. it freezes when a game is won"
+.byte "or lost, and is reset to zero when a new"
+.byte "game is started. keep track of your     "
+.byte "shortest times and compete for the      "
+.byte "fastest win!                            "
 .byte "                                        "
 .byte "                                        "
 .byte "  press any key to return to the game.  "
 
 
-status_screen:
+new_board_screen:
+.byte "                                        "
+.byte "     set board size and mine count      "
+.byte "                                        "
+.byte "        rows:     -f2- 012 +f1+         "
+.byte "        columns:  -f4- 020 +f3+         "
+.byte "        mines:    -f6- 040 +f5+         "
+.byte "                                        "
+.byte "      use listed function keys to       "
+.byte "   increment or decrement each value.   "
+.byte "                                        "
+.byte "            allowed ranges:             "
+.byte "    rows    - 3 to 12                   "
+.byte "    columns - 4 to 20                   "
+.byte "    mines   - 1 to (total cells - 9)    "
+.byte "                                        "
+.byte " the mine count constraint is to ensure "
+.byte "that the first-clicked cell has no mine "
+.byte " neighbors. for example, a 10x10 board  "
+.byte "  may have up to 91 mines, and a 12x20  "
+.byte "    board may have up to 231 mines.     "
 .byte "                                        "
 .byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "    total mines:        40              "
-.byte "                                        "
-.byte "                                        "
-.byte "    mines minus flags:  40              "
-.byte "                                        "
-.byte "                                        "
-.byte "    current game timer: 000 seconds     "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
-.byte "                                        "
+.byte "  return: set board and start new game  "
+.byte "     del: cancel and resume game        "
 .byte "                                        "
 
 sprite_outer:
@@ -2341,460 +3205,470 @@ sprite_inner:
 .byte %00000000, %00000000, %00000000
 .byte %00000000, %00000000, %00000000
 .byte %00000000, %00000000, %00000000
-	
+
+sprite_border:
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
+.byte %10000000, %00000000, %00000000
 	
 	
 ; Custom graphics characters: The following 44 sets of 8 bytes are custom
 ;	graphics characters that are loaded into character memory at the start
 ;	of program execution. Each board tile is made up of four characters,
 ;	listed in the order top-left, top-right, bottom-right, bottom-left.
-
 custom_chars:
 
-
 ; revealed 0 / unrevealed
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01111111  
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
 
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %11111111  
-.byte %11111111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %11111111
-.byte %11111111
-.byte %11111111
-.byte %11111111 
-.byte %11111111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111  
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 1
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111110
+.byte %11111100
+.byte %11111000
+.byte %11110000
+.byte %11111100
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %01111110
+.byte %01111110
+.byte %01111110
+.byte %01111110
+.byte %01111110
+
+.byte %01111110
+.byte %01111110
+.byte %01111110
+.byte %00011110
+.byte %00011110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111110
-.byte %01111100
-.byte %01111000
-.byte %01111110
 
+.byte %11111100
+.byte %11111100
+.byte %11111100
+.byte %11110000
+.byte %11110000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00111111
-.byte %00111111
-.byte %00111111
-.byte %00111111
-.byte %00111111
-
-.byte %00111111
-.byte %00111111
-.byte %00111111
-.byte %00001111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01111110
-.byte %01111110
-.byte %01111110
-.byte %01111000
-.byte %01111000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 2
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11110000
+.byte %11100000
+.byte %11100011
+.byte %11111111
+.byte %11111111
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %00001110
+
+.byte %00011110
+.byte %01111110
+.byte %11111110
+.byte %00000110
+.byte %00000110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01110000
-.byte %01100000
-.byte %01100011
-.byte %01111111
-.byte %01111111
 
+.byte %11111100
+.byte %11110000
+.byte %11100001
+.byte %11100000
+.byte %11100000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00001111
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %00001111
-
-.byte %00011111
-.byte %01111111
-.byte %11111111
-.byte %00000111
-.byte %00000111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01111100
-.byte %01110000
-.byte %01100001
-.byte %01100000
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 3
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11100000
+.byte %11100000
+.byte %11111111
+.byte %11111111
+.byte %11111100
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %00001110
+
+.byte %00001110
+.byte %11000110
+.byte %11000110
+.byte %00000110
+.byte %00001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01100000
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111100
 
+.byte %11111100
+.byte %11111111
+.byte %11111111
+.byte %11100000
+.byte %11100000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00001111
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %00001111
-
-.byte %00001111
-.byte %11000111
-.byte %11000111
-.byte %00000111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01111100
-.byte %01111111
-.byte %01111111
-.byte %01100000
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 4
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111000
+.byte %11111000
+.byte %11110001
+.byte %11110001
+.byte %11100000
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %10001110
+.byte %10001110
+.byte %10001110
+.byte %10001110
+.byte %00000110
+
+.byte %00000110
+.byte %10001110
+.byte %10001110
+.byte %10001110
+.byte %10001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01111000
-.byte %01111000
-.byte %01110001
-.byte %01110001
-.byte %01100000
 
+.byte %11100000
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %10001111
-.byte %10001111
-.byte %10001111
-.byte %10001111
-.byte %00000111
-
-.byte %00000111
-.byte %10001111
-.byte %10001111
-.byte %10001111
-.byte %10001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 5
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11100000
+.byte %11100000
+.byte %11100011
+.byte %11100011
+.byte %11100000
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00000110
+.byte %00000110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %00000110
+.byte %00001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01100000
-.byte %01100000
-.byte %01100011
-.byte %01100011
-.byte %01100000
 
+.byte %11100000
+.byte %11111111
+.byte %11111111
+.byte %11100000
+.byte %11100000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00000111
-.byte %00000111
-.byte %11111111
-.byte %11111111
-.byte %00001111
-
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %00000111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01100000
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 6
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11110000
+.byte %11100000
+.byte %11100011
+.byte %11100011
+.byte %11100000
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+.byte %00001110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %00000110
+.byte %00001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01110000
-.byte %01100000
-.byte %01100011
-.byte %01100011
-.byte %01100000
 
+.byte %11100000
+.byte %11100011
+.byte %11100011
+.byte %11100000
+.byte %11110000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00001111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %00001111
-
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %00000111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01100000
-.byte %01100011
-.byte %01100011
-.byte %01100000
-.byte %01110000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 7
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11100000
+.byte %11100000
+.byte %11111111
+.byte %11111111
+.byte %11111111
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00000110
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %10001110
+
+.byte %10001110
+.byte %00011110
+.byte %00011110
+.byte %00111110
+.byte %00111110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01100000
-.byte %01100000
-.byte %01111111
-.byte %01111111
-.byte %01111111
 
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111110
+.byte %11111110
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00000111
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %10001111
-
-.byte %10001111
-.byte %00011111
-.byte %00011111
-.byte %00111111
-.byte %00111111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111110
-.byte %01111110
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; revealed 8
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11110000
+.byte %11100000
+.byte %11100011
+.byte %11100011
+.byte %11110000
 
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00001110
+.byte %00000110
+.byte %11000110
+.byte %11000110
+.byte %00001110
+
+.byte %00001110
+.byte %11000110
+.byte %11000110
+.byte %00000110
+.byte %00001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01110000
-.byte %01100000
-.byte %01100011
-.byte %01100011
-.byte %01110000
 
+.byte %11110000
+.byte %11100011
+.byte %11100011
+.byte %11100000
+.byte %11110000
+.byte %11111111
+.byte %11111111
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %00001111
-.byte %00000111
-.byte %11000111
-.byte %11000111
-.byte %00001111
-
-.byte %00001111
-.byte %11000111
-.byte %11000111
-.byte %00000111
-.byte %00001111
-.byte %11111111
-.byte %11111111
-.byte %11111111
-
-.byte %01110000
-.byte %01100011
-.byte %01100011
-.byte %01100000
-.byte %01110000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
 
 
 ; mine
-
-.byte %00000000
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01110100
-.byte %01111000
-.byte %01110011
-.byte %01110011
-
-.byte %00000000
 .byte %11111111
-.byte %01111111
-.byte %01111111
-.byte %00010111
-.byte %00001111
-.byte %00000111
-.byte %00000111
+.byte %11111110
+.byte %11111110
+.byte %11101000
+.byte %11110000
+.byte %11100110
+.byte %11100110
+.byte %10000000
 
-.byte %00000001
-.byte %00000111
-.byte %00000111
-.byte %00001111
-.byte %00010111
-.byte %01111111
-.byte %01111111
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00101110
+.byte %00011110
+.byte %00001110
+.byte %00001110
+.byte %00000010
+
+.byte %00001110
+.byte %00001110
+.byte %00011110
+.byte %00101110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %00000000
+
+.byte %11100000
+.byte %11100000
+.byte %11110000
+.byte %11101000
+.byte %11111110
+.byte %11111110
 .byte %11111111
-
-.byte %01000000
-.byte %01110000
-.byte %01110000
-.byte %01111000
-.byte %01110100
-.byte %01111111
-.byte %01111111
-.byte %01111111
-
+.byte %00000000
 
 
 ; flag
+.byte %11111111
+.byte %11111111
+.byte %11111111
+.byte %11111110
+.byte %11111000
+.byte %11110000
+.byte %11111000
+.byte %11111110
 
-.byte %00000000
-.byte %01111111
-.byte %01111111
+.byte %11111110
+.byte %11111110
+.byte %11111110
 .byte %01111110
-.byte %01111000
-.byte %01110000
-.byte %01111000
+.byte %01111110
+.byte %01111110
+.byte %01111110
 .byte %01111110
 
+.byte %01111110
+.byte %01111110
+.byte %00111110
+.byte %00001110
+.byte %00001110
+.byte %11111110
+.byte %11111110
 .byte %00000000
-.byte %11111111
-.byte %11111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
-.byte %01111111
 
-.byte %01111111
-.byte %01111111
-.byte %00111111
-.byte %00001111
-.byte %00001111
 .byte %11111111
 .byte %11111111
+.byte %11111100
+.byte %11110000
+.byte %11110000
 .byte %11111111
+.byte %11111111
+.byte %00000000
 
-.byte %01111111
-.byte %01111111
-.byte %01111100
-.byte %01110000
-.byte %01110000
-.byte %01111111
-.byte %01111111
-.byte %01111111
+
+; This one additional custom character is used to form a 1-pixel black border
+;	on the left edge of the board when the board has fewer than 20 columns.
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
+.byte %11111110
 
 
 ; Custom character screen codes: This data section lists the screen codes of
 ;	the four custom graphics characters that make up each tile type on the
 ;	board.
-
 revealed_0:
 unrevealed:
 .byte $40, $41, $42, $43
@@ -2829,6 +3703,7 @@ mine:
 flag:
 .byte $68, $69, $6A, $6B
 
-
+; This label is for the assembler to use for determining the location of the
+;	cells_array and stack-queue.
 after_graphics:
 
